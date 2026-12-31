@@ -1124,7 +1124,7 @@ class UserProfile {
           Map<String, dynamic>.from(json['point'] as Map? ?? const {}),
         ),
         locationLabel: (json['locationLabel'] ?? 'Soho, London') as String,
-        locationAccuracyM: _doubleFrom(json['locationAccuracyM'], 18),
+        locationAccuracyM: _doubleFrom(json['accuracyM'] ?? json['locationAccuracyM'], 18),
         locationUpdatedAt: _dateFrom(json['locationUpdatedAt'], DateTime.now()),
       );
 }
