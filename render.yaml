@@ -1,0 +1,25 @@
+# Render Blueprint for the SisterSOS API server.
+# In the Render Dashboard: New > Blueprint > connect the GitHub repo that
+# contains this file. Render prompts for DATABASE_URL during setup.
+services:
+  - type: web
+    name: sistersos-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    rootDir: server
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: NODE_VERSION
+        value: 24.24.0
+      # Secret: Render asks for this value on the Blueprint setup page.
+      # Paste the Neon connection string from server/.env.
+      - key: DATABASE_URL
+        sync: false

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allow HTTP during local development (for example http://10.0.2.2:8787).
+         Use an HTTPS server URL in production. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
