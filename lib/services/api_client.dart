@@ -204,6 +204,31 @@ class ApiClient {
   Future<ApiResult> updateProfile({required String name, required String phone, required String role}) =>
       _action('/api/profile', <String, dynamic>{'name': name, 'phone': phone, 'role': role});
 
+  Future<ApiResult> updateLocation({
+    required Map<String, dynamic> point,
+    String? label,
+    double? accuracyM,
+  }) =>
+      _action('/api/location', <String, dynamic>{
+        'point': point,
+        if (label != null) 'label': label,
+        if (accuracyM != null) 'accuracyM': accuracyM,
+      });
+
+  Future<ApiResult> addFavourite({
+    required String name,
+    required String address,
+    required Map<String, dynamic> point,
+  }) =>
+      _action('/api/favourites', <String, dynamic>{
+        'name': name,
+        'address': address,
+        'point': point,
+      });
+
+  Future<ApiResult> removeFavourite(String favouriteId) async =>
+      _result(await _send('DELETE', '/api/favourites/$favouriteId'));
+
   Future<ApiResult> updateSettings(Map<String, dynamic> settings) =>
       _action('/api/settings', settings);
 
@@ -280,22 +305,51 @@ class ApiClient {
   // SOS
   // ---------------------------------------------------------------------------
 
-  Future<ApiResult> triggerSos({required String circleId, required bool silent}) =>
-      _action('/api/sos', <String, dynamic>{'circleId': circleId, 'silent': silent});
+  Future<ApiResult> triggerSos({
+    required String circleId,
+    required bool silent,
+    Map<String, dynamic>? point,
+    String? label,
+    double? accuracyM,
+  }) =>
+      _action('/api/sos', <String, dynamic>{
+        'circleId': circleId,
+        'silent': silent,
+        if (point != null) 'point': point,
+        if (label != null) 'label': label,
+        if (accuracyM != null) 'accuracyM': accuracyM,
+      });
 
-  Future<ApiResult> setResponderStatus(String alertId, String status) =>
-      _action('/api/alerts/$alertId/respond', <String, dynamic>{'status': status});
+  Future<ApiResult> setResponderStatus(
+    String alertId,
+    String status, {
+    Map<String, dynamic>? point,
+    String? label,
+    double? accuracyM,
+  }) =>
+      _action('/api/alerts/$alertId/respond', <String, dynamic>{
+        'status': status,
+        if (point != null) 'point': point,
+        if (label != null) 'label': label,
+        if (accuracyM != null) 'accuracyM': accuracyM,
+      });
 
   Future<ApiResult> sendSosMessage(
     String alertId, {
     String? text,
     bool quickReply = false,
     bool shareLocation = false,
+    Map<String, dynamic>? point,
+    String? label,
+    double? accuracyM,
   }) =>
       _action('/api/alerts/$alertId/messages', <String, dynamic>{
         'text': text ?? '',
         'quickReply': quickReply,
         'shareLocation': shareLocation,
+        if (shareLocation && point != null) 'point': point,
+        if (shareLocation && label != null) 'label': label,
+        if (shareLocation && accuracyM != null) 'accuracyM': accuracyM,
       });
 
   Future<ApiResult> resolveAlert(String alertId) => _action('/api/alerts/$alertId/resolve');
@@ -319,6 +373,9 @@ class ApiClient {
     required bool shareRoute,
     required int estimatedMinutes,
     required List<Map<String, dynamic>> route,
+    Map<String, dynamic>? point,
+    String? label,
+    double? accuracyM,
   }) =>
       _action('/api/journeys', <String, dynamic>{
         'title': title,
@@ -331,9 +388,22 @@ class ApiClient {
         'shareRoute': shareRoute,
         'estimatedMinutes': estimatedMinutes,
         'route': route,
+        if (point != null) 'point': point,
+        if (label != null) 'label': label,
+        if (accuracyM != null) 'accuracyM': accuracyM,
       });
 
-  Future<ApiResult> checkInJourney(String journeyId) => _action('/api/journeys/$journeyId/checkin');
+  Future<ApiResult> checkInJourney(
+    String journeyId, {
+    Map<String, dynamic>? point,
+    String? label,
+    double? accuracyM,
+  }) =>
+      _action('/api/journeys/$journeyId/checkin', <String, dynamic>{
+        if (point != null) 'point': point,
+        if (label != null) 'label': label,
+        if (accuracyM != null) 'accuracyM': accuracyM,
+      });
 
   Future<ApiResult> markJourneyArrived(String journeyId) => _action('/api/journeys/$journeyId/arrive');
 

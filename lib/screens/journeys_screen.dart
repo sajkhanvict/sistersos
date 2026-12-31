@@ -275,7 +275,7 @@ class JourneysTab extends StatelessWidget {
                   Expanded(
                     child: Text(
                       state.isLive
-                          ? 'Live journeys: the SisterSOS server tracks check-ins and starts auto-SOS if you miss one. Your Circle gets alerted even if this app is closed.'
+                          ? 'Live journeys: your phone shares its real location, and the map shows your true position along the route. The SisterSOS server tracks check-ins and starts auto-SOS if you miss one, even if this app is closed.'
                           : 'Local preview: journeys simulate travel from Soho, London. Live GPS route tracking and background checks need the cloud build.',
                       style: appText(size: 10.8, color: AppColors.mutedDark, height: 1.45),
                     ),

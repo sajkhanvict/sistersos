@@ -125,6 +125,34 @@ String inviteCodeFromName(String name) {
   return letters.length <= 5 ? letters : letters.substring(0, 5);
 }
 
+/// Position of [point] projected onto [route], as a 0..1 fraction of its length.
+/// Used to place a traveler's real GPS fix on the planned journey route.
+double progressAlongRoute(GeoPoint point, List<GeoPoint> route) {
+  if (route.length < 2) return 0;
+  var bestDist = double.infinity;
+  var bestT = 0.0;
+  final segments = route.length - 1;
+  for (var i = 0; i < segments; i++) {
+    final a = route[i];
+    final b = route[i + 1];
+    final dLat = b.lat - a.lat;
+    final dLng = b.lng - a.lng;
+    final len2 = dLat * dLat + dLng * dLng;
+    var s = 0.0;
+    if (len2 > 1e-18) {
+      s = ((point.lat - a.lat) * dLat + (point.lng - a.lng) * dLng) / len2;
+      s = s.clamp(0.0, 1.0);
+    }
+    final projection = GeoPoint(a.lat + dLat * s, a.lng + dLng * s);
+    final d = distanceKm(point, projection);
+    if (d < bestDist) {
+      bestDist = d;
+      bestT = (i + s) / segments;
+    }
+  }
+  return bestT.clamp(0.0, 1.0);
+}
+
 /// Curved, deterministic route between two points.
 List<GeoPoint> buildCurvedRoute(GeoPoint start, GeoPoint end, {int seed = 1, int segments = 9}) {
   final dLat = end.lat - start.lat;

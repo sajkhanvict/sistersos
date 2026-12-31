@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../core/theme.dart';
 import '../core/ui_helpers.dart';
@@ -123,22 +124,94 @@ class _HomeHeader extends StatelessWidget {
   }
 }
 
-class _LocationPill extends StatelessWidget {
+class _LocationPill extends StatefulWidget {
+  @override
+  State<_LocationPill> createState() => _LocationPillState();
+}
+
+class _LocationPillState extends State<_LocationPill> {
+  Future<void> _turnOnLocation() async {
+    final retry = await showDialog<bool>(
+      context: context,
+      barrierColor: Colors.black.withOpacity(0.7),
+      builder: (dialogContext) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 24, 22, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const IconBadge(
+                icon: Icons.location_off_rounded,
+                color: AppColors.coral,
+                size: 52,
+                iconSize: 25,
+                radius: 18,
+              ),
+              const SizedBox(height: 16),
+              Text('Turn on location', textAlign: TextAlign.center, style: appText(size: 19, weight: FontWeight.w800)),
+              const SizedBox(height: 8),
+              Text(
+                'SisterSOS needs your phone location to show you and your Guardians where you really are on the map, for SOS and journeys.',
+                textAlign: TextAlign.center,
+                style: appText(size: 13.5, color: AppColors.muted, height: 1.5),
+              ),
+              const SizedBox(height: 20),
+              GradientButton(
+                label: 'Try again',
+                icon: Icons.my_location_rounded,
+                height: 48,
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+              ),
+              const SizedBox(height: 8),
+              GradientButton(
+                label: 'Open phone settings',
+                style: AppButtonStyle.ghost,
+                height: 44,
+                onPressed: () {
+                  Navigator.of(dialogContext).pop(false);
+                  openAppSettings();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (retry != true || !mounted) return;
+    final state = AppScope.of(context);
+    final ok = await state.refreshMyLocation();
+    if (!mounted) return;
+    if (!ok) {
+      showAppSnack(
+        context,
+        'Location is still off. Allow location for SisterSOS in phone settings.',
+        icon: Icons.location_off_rounded,
+        color: AppColors.warning,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     final user = state.user;
     final sharing = state.settings.shareLocationWithCircles;
-    final dotColor = sharing ? AppColors.safe : AppColors.warning;
+    final denied = state.locationDenied;
+    final dotColor = denied ? AppColors.warning : (sharing ? AppColors.safe : AppColors.warning);
+    final label = denied
+        ? 'Location off · Tap to turn on'
+        : (sharing ? 'Live · ${user.locationLabel}' : 'Location hidden on routine map · SOS still shares it');
+    final trailing = denied ? 'Fix' : (sharing ? 'Accuracy ${user.locationAccuracyM.round()} m' : 'Privacy');
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () => state.setTabIndex(2),
+      onTap: denied ? _turnOnLocation : () => state.setTabIndex(2),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
           color: AppColors.surface.withOpacity(0.85),
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.border),
+          border: Border.all(color: denied ? AppColors.warning.withOpacity(0.45) : AppColors.border),
         ),
         child: Row(
           children: [
@@ -154,9 +227,7 @@ class _LocationPill extends StatelessWidget {
             const SizedBox(width: 9),
             Expanded(
               child: Text(
-                sharing
-                    ? 'Live · ${user.locationLabel}'
-                    : 'Location hidden on routine map · SOS still shares it',
+                label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: appText(size: 12, weight: FontWeight.w700, color: AppColors.textSoft),
@@ -164,11 +235,15 @@ class _LocationPill extends StatelessWidget {
             ),
             const SizedBox(width: 6),
             Text(
-              sharing ? 'Accuracy ${user.locationAccuracyM.round()} m' : 'Privacy',
-              style: appText(size: 10.5, weight: FontWeight.w600, color: AppColors.muted),
+              trailing,
+              style: appText(size: 10.5, weight: FontWeight.w600, color: denied ? AppColors.coralBright : AppColors.muted),
             ),
             const SizedBox(width: 3),
-            const Icon(Icons.chevron_right_rounded, size: 16, color: AppColors.muted),
+            Icon(
+              denied ? Icons.my_location_rounded : Icons.chevron_right_rounded,
+              size: 16,
+              color: denied ? AppColors.coralBright : AppColors.muted,
+            ),
           ],
         ),
       ),

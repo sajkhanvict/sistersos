@@ -205,6 +205,12 @@ export function createServer({ pool, tickMs = 2000, autoTick = true, logger = co
   );
 
   app.post('/api/profile', action(({ pool: db, meId, body }) => logic.updateProfile(db, meId, body)));
+  app.post('/api/location', action(({ pool: db, meId, body }) => logic.updateLocation(db, meId, body)));
+  app.post('/api/favourites', action(({ pool: db, meId, body }) => logic.addFavourite(db, meId, body)));
+  app.delete(
+    '/api/favourites/:id',
+    action(({ pool: db, meId, params }) => logic.removeFavourite(db, meId, params.id)),
+  );
   app.post('/api/settings', action(({ pool: db, meId, body }) => logic.updateSettings(db, meId, body)));
   app.post('/api/plan', action(({ pool: db, meId, body }) => logic.setPlan(db, meId, body)));
   app.post('/api/watch', action(({ pool: db, meId, body }) => logic.setOnWatch(db, meId, body)));
@@ -262,7 +268,7 @@ export function createServer({ pool, tickMs = 2000, autoTick = true, logger = co
   app.post('/api/journeys', action(({ pool: db, meId, body }) => logic.startJourney(db, meId, body)));
   app.post(
     '/api/journeys/:id/checkin',
-    action(({ pool: db, meId, params }) => logic.checkInJourney(db, meId, params.id)),
+    action(({ pool: db, meId, params, body }) => logic.checkInJourney(db, meId, params.id, body)),
   );
   app.post(
     '/api/journeys/:id/arrive',

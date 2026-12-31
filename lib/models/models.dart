@@ -554,6 +554,8 @@ class SosAlert {
   final List<Responder> responders;
   final List<SosMessage> messages;
   final String? journeyId;
+  final GeoPoint? livePoint;
+  final String? liveLabel;
   final int simStep;
   final int nextSimAtMs;
 
@@ -574,6 +576,8 @@ class SosAlert {
     required this.responders,
     required this.messages,
     this.journeyId,
+    this.livePoint,
+    this.liveLabel,
     this.simStep = 0,
     this.nextSimAtMs = 0,
   });
@@ -622,6 +626,8 @@ class SosAlert {
       responders: responders ?? this.responders,
       messages: messages ?? this.messages,
       journeyId: journeyId,
+      livePoint: livePoint,
+      liveLabel: liveLabel,
       simStep: simStep ?? this.simStep,
       nextSimAtMs: nextSimAtMs ?? this.nextSimAtMs,
     );
@@ -644,6 +650,8 @@ class SosAlert {
         'responders': responders.map((r) => r.toJson()).toList(),
         'messages': messages.map((m) => m.toJson()).toList(),
         'journeyId': journeyId,
+        'livePoint': livePoint?.toJson(),
+        'liveLabel': liveLabel,
         'simStep': simStep,
         'nextSimAtMs': nextSimAtMs,
       };
@@ -671,6 +679,10 @@ class SosAlert {
             .map((e) => SosMessage.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList(),
         journeyId: json['journeyId'] as String?,
+        livePoint: json['livePoint'] is Map
+            ? GeoPoint.fromJson(Map<String, dynamic>.from(json['livePoint'] as Map))
+            : null,
+        liveLabel: json['liveLabel'] as String?,
         simStep: _intFrom(json['simStep']),
         nextSimAtMs: _intFrom(json['nextSimAtMs']),
       );
@@ -740,6 +752,8 @@ class Journey {
   final int missedCount;
   final String? sosAlertId;
   final DateTime? endedAt;
+  final GeoPoint? livePoint;
+  final String? liveLabel;
 
   const Journey({
     required this.id,
@@ -763,6 +777,8 @@ class Journey {
     this.missedCount = 0,
     this.sosAlertId,
     this.endedAt,
+    this.livePoint,
+    this.liveLabel,
   });
 
   bool isOwn(String? userId) => userId != null && travelerId == userId;
@@ -787,8 +803,8 @@ class Journey {
     return pointAlong(route, progressAt(now));
   }
 
-  List<GeoPoint> traveledPath(DateTime now) {
-    final t = progressAt(now);
+  List<GeoPoint> traveledPathAt(double progress) {
+    final t = progress.clamp(0.0, 1.0);
     if (route.isEmpty) return const [];
     if (t >= 0.999) return List<GeoPoint>.from(route);
     final result = <GeoPoint>[route.first];
@@ -800,8 +816,8 @@ class Journey {
     return result;
   }
 
-  List<GeoPoint> remainingPath(DateTime now) {
-    final t = progressAt(now);
+  List<GeoPoint> remainingPathFrom(double progress) {
+    final t = progress.clamp(0.0, 1.0);
     if (route.isEmpty) return const [];
     if (t >= 0.999) return <GeoPoint>[destination];
     final result = <GeoPoint>[pointAlong(route, t)];
@@ -811,6 +827,10 @@ class Journey {
     }
     return result;
   }
+
+  List<GeoPoint> traveledPath(DateTime now) => traveledPathAt(progressAt(now));
+
+  List<GeoPoint> remainingPath(DateTime now) => remainingPathFrom(progressAt(now));
 
   int minutesRemaining(DateTime now) {
     final remaining = expectedArrivalAt.difference(now).inMinutes;
@@ -851,6 +871,8 @@ class Journey {
       missedCount: missedCount ?? this.missedCount,
       sosAlertId: sosAlertId ?? this.sosAlertId,
       endedAt: endedAt ?? this.endedAt,
+      livePoint: livePoint,
+      liveLabel: liveLabel,
     );
   }
 
@@ -876,6 +898,8 @@ class Journey {
         'missedCount': missedCount,
         'sosAlertId': sosAlertId,
         'endedAt': endedAt?.millisecondsSinceEpoch,
+        'livePoint': livePoint?.toJson(),
+        'liveLabel': liveLabel,
       };
 
   factory Journey.fromJson(Map<String, dynamic> json) => Journey(
@@ -906,6 +930,10 @@ class Journey {
         missedCount: _intFrom(json['missedCount']),
         sosAlertId: json['sosAlertId'] as String?,
         endedAt: json['endedAt'] == null ? null : _dateFrom(json['endedAt'], DateTime.now()),
+        livePoint: json['livePoint'] is Map
+            ? GeoPoint.fromJson(Map<String, dynamic>.from(json['livePoint'] as Map))
+            : null,
+        liveLabel: json['liveLabel'] as String?,
       );
 }
 
@@ -1252,11 +1280,47 @@ class ContactMatch {
       );
 }
 
+/// A saved address the user can pick again when starting a journey.
+class FavouritePlace {
+  final String id;
+  final String name;
+  final String address;
+  final GeoPoint point;
+  final DateTime createdAt;
+
+  const FavouritePlace({
+    required this.id,
+    required this.name,
+    required this.address,
+    required this.point,
+    required this.createdAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'address': address,
+        'point': point.toJson(),
+        'createdAt': createdAt.millisecondsSinceEpoch,
+      };
+
+  factory FavouritePlace.fromJson(Map<String, dynamic> json) => FavouritePlace(
+        id: (json['id'] ?? '') as String,
+        name: (json['name'] ?? 'Saved place') as String,
+        address: (json['address'] ?? '') as String,
+        point: GeoPoint.fromJson(
+          Map<String, dynamic>.from(json['point'] as Map? ?? const {}),
+        ),
+        createdAt: _dateFrom(json['createdAt'], DateTime.now()),
+      );
+}
+
 class AppSnapshot {
   final UserProfile profile;
   final List<Circle> circles;
   final List<SosAlert> alerts;
   final List<Journey> journeys;
+  final List<FavouritePlace> favourites;
   final List<AppNotification> notifications;
   final List<JoinRequest> joinRequests;
   final List<CircleInvite> invites;
@@ -1267,6 +1331,7 @@ class AppSnapshot {
     required this.circles,
     required this.alerts,
     required this.journeys,
+    this.favourites = const [],
     required this.notifications,
     required this.joinRequests,
     this.invites = const [],
@@ -1279,6 +1344,7 @@ class AppSnapshot {
         'circles': circles.map((c) => c.toJson()).toList(),
         'alerts': alerts.map((a) => a.toJson()).toList(),
         'journeys': journeys.map((j) => j.toJson()).toList(),
+        'favourites': favourites.map((f) => f.toJson()).toList(),
         'notifications': notifications.map((n) => n.toJson()).toList(),
         'joinRequests': joinRequests.map((r) => r.toJson()).toList(),
         'invites': invites.map((i) => i.toJson()).toList(),
@@ -1297,6 +1363,9 @@ class AppSnapshot {
             .toList(),
         journeys: (json['journeys'] as List? ?? const [])
             .map((e) => Journey.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList(),
+        favourites: (json['favourites'] as List? ?? const [])
+            .map((e) => FavouritePlace.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList(),
         notifications: (json['notifications'] as List? ?? const [])
             .map((e) => AppNotification.fromJson(Map<String, dynamic>.from(e as Map)))

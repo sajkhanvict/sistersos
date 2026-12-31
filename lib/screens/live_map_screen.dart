@@ -143,7 +143,7 @@ class _LiveMapScreenState extends State<LiveMapScreen> {
                         moving = journey;
                       }
                     }
-                    final point = moving != null ? moving.pointAt(now) : member.point;
+                    final point = moving != null ? state.journeyPosition(moving, now) : member.point;
                     visibleSharers++;
                     pins.add(
                       MapPinData(
@@ -164,10 +164,11 @@ class _LiveMapScreenState extends State<LiveMapScreen> {
                 for (final journey in scopedJourneys) {
                   final own = journey.isOwn(user.id);
                   final color = own ? AppColors.coral : AppColors.info;
-                  lines.add(MapLineData(points: journey.traveledPath(now), color: color, width: 4.5));
+                  final routeProgress = state.journeyProgress(journey, now);
+                  lines.add(MapLineData(points: journey.traveledPathAt(routeProgress), color: color, width: 4.5));
                   lines.add(
                     MapLineData(
-                      points: journey.remainingPath(now),
+                      points: journey.remainingPathFrom(routeProgress),
                       color: Colors.white.withOpacity(0.2),
                       width: 3,
                     ),
@@ -176,7 +177,7 @@ class _LiveMapScreenState extends State<LiveMapScreen> {
                     pins.add(
                       MapPinData(
                         id: 'journey-me',
-                        point: journey.pointAt(now),
+                        point: state.journeyPosition(journey, now),
                         label: 'You · moving',
                         kind: MapPinKind.user,
                         name: user.name,
@@ -184,6 +185,24 @@ class _LiveMapScreenState extends State<LiveMapScreen> {
                         online: true,
                       ),
                     );
+                  } else if (!own && journey.shareRoute) {
+                    final key = '${journey.circleId}::${journey.travelerId}';
+                    if (!seen.contains(key)) {
+                      seen.add(key);
+                      final member = state.circleById(journey.circleId)?.memberById(journey.travelerId);
+                      visibleSharers++;
+                      pins.add(
+                        MapPinData(
+                          id: key,
+                          point: state.journeyPosition(journey, now),
+                          label: '${firstNameOf(journey.travelerName)} · moving',
+                          kind: (member?.role.canRespond ?? false) ? MapPinKind.guardian : MapPinKind.sister,
+                          name: journey.travelerName,
+                          colorValue: member?.colorValue ?? 0xFFB79CFF,
+                          online: true,
+                        ),
+                      );
+                    }
                   }
                 }
 

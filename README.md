@@ -1,7 +1,7 @@
 # SisterSOS — Safety Command & Response Platform
 
 SisterSOS is a personal-safety command center for Android, built with Flutter.
-A Sister sends an SOS with one swipe. Her trusted Circle sees her live location,
+A Sister sends an SOS with one swipe. Her trusted Circle sees her real phone location,
 coordinates a response, and talks in a temporary emergency chat until she is safe.
 Guardians can also run monitored journeys with check-ins and auto-SOS escalation.
 
@@ -48,9 +48,9 @@ npm start                 # http://127.0.0.1:8787 — check GET /health
   Pooled (`...-pooler...`) or direct both work; keep `sslmode=require`.
 - **Local database without Neon:** `npm run dev:db` starts an embedded PostgreSQL
   17 on port 54329 and prints the `DATABASE_URL` to use in `server/.env`.
-- **Tests:** `cd server && npm test` runs 19 API tests against embedded PostgreSQL
+- **Tests:** `cd server && npm test` runs 22 API tests against embedded PostgreSQL
   (auth, circles, roles, contacts matching, invites, SOS fan-out, chat, privacy,
-  journeys and auto-SOS).
+  journeys, auto-SOS, real locations and favourite places).
 - **Deploy (public HTTPS URL):** the repo includes a Render Blueprint
   (`render.yaml`) for the API server. See **Deploy the API on Render** below.
   On other hosts, use `server` as the root directory, build with
@@ -195,7 +195,8 @@ server validates the code; in local preview the sample codes above work.
   an alert for the selected Circle. In live mode, on-watch Guardians get the alert
   in realtime.
 - **SOS Command Center** — live OpenStreetMap map (standard OSM tiles, filtered
-  to a dark theme), guardian locations, distance and ETA, responder statuses (`On my way`, `Arrived`,
+  to a dark theme), the real phone positions of the person needing help and the
+  responders, distance and ETA, responder statuses (`On my way`, `Arrived`,
   `Checking in`, `Unable to respond`), quick actions (call 999, call a guardian,
   share location, nudge responders) and a temporary chat that archives when the
   SOS closes. A resolved SOS stays readable as an archive.
@@ -208,8 +209,11 @@ server validates the code; in local preview the sample codes above work.
   routing (all Guardians, or Admins first).
 - **Roles** — Sister, Guardian, or Both. Both can switch between Protect and
   Respond modes. Guardians can go on or off watch.
-- **Journeys** — pick a destination, Circle, check-in interval (1–30 min) and
-  route sharing. The map shows the route, progress, last check-in and guardians on
+- **Journeys** — search real addresses (OpenStreetMap) or pick a favourite place,
+  then choose a Circle, check-in interval (1–30 min) and route sharing. Tap the
+  star on a search result to save it to favourites for one-tap reuse.
+  In live mode the map shows the traveler's real phone position on the route,
+  progress, last check-in and guardians on
   watch. Late check-ins mark the journey overdue and alert the Circle, optionally
   starting an auto-SOS. In live mode the server checks for missed check-ins every
   two seconds, even if the app is closed.
@@ -239,14 +243,19 @@ Live account features that are **not included yet**:
   open the app.
 - **Payments (Stripe):** the paywall and plan changes are previews. No Stripe keys
   or checkout are present; upgrading just switches the plan on your account.
-- **Live GPS and background tracking:** locations are profile-based (the last
-  location sent by the app or the server's estimate for journeys), not continuous
-  GPS. The map shows Circle members and journey progress, not real-time GPS paths.
+- **Background location tracking:** while the app is open in live mode, it sends
+  the phone's real GPS or network position about every 15 seconds, plus a fresh
+  fix for SOS, check-ins and journey starts. It does not collect location while the
+  app is closed, so the last known position stays on the map until you open the
+  app again. Local preview still simulates travel from Soho.
+- **Address search service:** journey search and address labels use OpenStreetMap
+  Nominatim, which needs internet and allows about one request per second. If the
+  service is unreachable, the app shows the coordinates instead of an address.
 - **Public website / PWA:** not started.
 
 The **local preview** keeps its simulated engine: sample members, simulated
 travel from central London and local notifications only. Background FCM push, real
-GPS and payments are not part of the preview either.
+phone location and payments are not part of the preview either.
 
 ---
 
@@ -260,6 +269,8 @@ lib/
   data/demo_data.dart          Demo snapshot, sample members, directory Circles
   state/app_state.dart         Live API state + local persistence and safety engine
   services/api_client.dart     REST + WebSocket client for the SisterSOS API
+  services/location_service.dart  Real phone location (permission + native channel)
+  services/places_service.dart    Address search + reverse geocoding (OSM Nominatim)
   services/contacts_service.dart  Contacts permission, phone hashing, native channel
   services/notification_service.dart  Local device notifications
   widgets/                     SisterMap (flutter_map/OSM), swipe SOS, journey cards
@@ -292,7 +303,11 @@ Font: Plus Jakarta Sans (bundled in `assets/fonts`).
 
 - Package: `com.sistersos.sistersos`; min SDK 23, target/compile SDK 33.
 - Permissions: internet, network state, camera (QR scan), notifications, vibrate,
-  and contacts (requested only when you tap **Find contacts**).
+  location (fine and coarse), and contacts (requested only when you tap **Find contacts**).
+  Location permission is requested once after sign-in. If it is denied, tap the
+  location pill on Home to retry or open phone settings.
+- Map locations use the phone's real position in live mode. The local preview keeps
+  the simulated Soho start point.
 - Invite payload format (for QR codes and shared text):
   `sistersos://join?code=CODE`. It is read by the in-app QR scanner or pasted
   into Circles → Join; the app does not register an OS deep link handler yet.

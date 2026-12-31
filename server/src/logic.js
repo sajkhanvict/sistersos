@@ -216,6 +216,46 @@ function journeyPointAt(journey, at) {
   return pointAlong(journey.route ?? [], journeyProgress(journey, at));
 }
 
+/** Validates a phone location from the app. Returns null for missing or impossible values. */
+function cleanPoint(value) {
+  if (!value || typeof value !== 'object') return null;
+  const lat = Number(value.lat);
+  const lng = Number(value.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  if (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001) return null;
+  return { lat, lng };
+}
+
+function cleanAccuracy(value, fallback = 20) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(5000, Math.round(n * 10) / 10);
+}
+
+function coordLabel(point) {
+  return `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`;
+}
+
+/** Returns the stored location, and saves the app's fresh GPS fix first when it is sent. */
+async function saveLocationIfGiven(db, me, input) {
+  const stored = {
+    lat: Number(me.lat),
+    lng: Number(me.lng),
+    label: me.location_label,
+    accuracyM: Number(me.accuracy_m) || 20,
+  };
+  const point = cleanPoint(input && input.point);
+  if (!point) return stored;
+  const label = txt(input.label, 120) || coordLabel(point);
+  const accuracyM = cleanAccuracy(input.accuracyM, stored.accuracyM);
+  await db.query(
+    `UPDATE users SET lat=$1, lng=$2, location_label=$3, accuracy_m=$4, location_updated_at=now(), last_seen_at=now() WHERE id=$5`,
+    [point.lat, point.lng, label, accuracyM, me.id],
+  );
+  return { lat: point.lat, lng: point.lng, label, accuracyM };
+}
+
 // ---------------------------------------------------------------------------
 // Serialization
 // ---------------------------------------------------------------------------
@@ -302,12 +342,22 @@ function alertJson(row) {
     responders: Array.isArray(row.responders) ? row.responders : [],
     messages: Array.isArray(row.messages) ? row.messages : [],
     journeyId: row.journey_id ?? null,
+    livePoint:
+      row.status === 'active' && row.live_lat != null && row.live_lng != null
+        ? { lat: Number(row.live_lat), lng: Number(row.live_lng) }
+        : null,
+    liveLabel: row.status === 'active' ? row.live_label ?? null : null,
     simStep: 0,
     nextSimAtMs: 0,
   };
 }
 
 function journeyJson(row) {
+  const active = row.status === 'active' || row.status === 'overdue';
+  const live =
+    active && row.share_route !== false && row.traveler_lat != null && row.traveler_lng != null
+      ? { lat: Number(row.traveler_lat), lng: Number(row.traveler_lng) }
+      : null;
   return {
     id: row.id,
     travelerId: row.traveler_id,
@@ -330,6 +380,18 @@ function journeyJson(row) {
     missedCount: Number(row.missed_count),
     sosAlertId: row.sos_alert_id ?? null,
     endedAt: iso(row.ended_at),
+    livePoint: live,
+    liveLabel: live ? row.traveler_label ?? null : null,
+  };
+}
+
+function favouriteJson(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    address: row.address,
+    point: { lat: Number(row.lat), lng: Number(row.lng) },
+    createdAt: iso(row.created_at),
   };
 }
 
@@ -652,8 +714,10 @@ export async function getSyncSnapshot(pool, userId) {
 
     const alertRows = (
       await pool.query(
-        `SELECT * FROM alerts WHERE circle_id = ANY($1::uuid[])
-          ORDER BY (status = 'active') DESC, started_at DESC LIMIT 100`,
+        `SELECT a.*, u.lat AS live_lat, u.lng AS live_lng, u.location_label AS live_label
+           FROM alerts a JOIN users u ON u.id = a.triggered_by
+          WHERE a.circle_id = ANY($1::uuid[])
+          ORDER BY (a.status = 'active') DESC, a.started_at DESC LIMIT 100`,
         [circleIds],
       )
     ).rows;
@@ -661,12 +725,21 @@ export async function getSyncSnapshot(pool, userId) {
 
     const journeyRows = (
       await pool.query(
-        `SELECT * FROM journeys WHERE circle_id = ANY($1::uuid[]) ORDER BY started_at DESC LIMIT 100`,
+        `SELECT j.*, u.lat AS traveler_lat, u.lng AS traveler_lng, u.location_label AS traveler_label
+           FROM journeys j JOIN users u ON u.id = j.traveler_id
+          WHERE j.circle_id = ANY($1::uuid[]) ORDER BY j.started_at DESC LIMIT 100`,
         [circleIds],
       )
     ).rows;
     journeys = journeyRows.map(journeyJson);
   }
+
+  const favouriteRows = (
+    await pool.query(
+      'SELECT * FROM favourite_places WHERE user_id = $1 ORDER BY created_at ASC, id ASC',
+      [userId],
+    )
+  ).rows;
 
   const notificationRows = (
     await pool.query('SELECT * FROM notifications WHERE user_id = $1 ORDER BY at DESC LIMIT 100', [userId])
@@ -690,6 +763,7 @@ export async function getSyncSnapshot(pool, userId) {
     circles,
     alerts,
     journeys,
+    favourites: favouriteRows.map(favouriteJson),
     notifications: notificationRows.map(notificationJson),
     joinRequests: [],
     invites: inviteRows.map((i) => ({
@@ -740,6 +814,52 @@ export async function updateProfile(pool, meId, input) {
     const notify = await coMemberIds(db, meId);
     return { message: 'Profile updated.', notify };
   });
+}
+
+export async function updateLocation(pool, meId, input) {
+  const me = await mustUser(pool, meId);
+  const point = cleanPoint(input && input.point);
+  if (!point) fail('Location is not valid.');
+  const label = txt(input.label, 120) || coordLabel(point);
+  const accuracyM = cleanAccuracy(input.accuracyM, Number(me.accuracy_m) || 20);
+  await pool.query(
+    `UPDATE users SET lat=$1, lng=$2, location_label=$3, accuracy_m=$4, location_updated_at=now(), last_seen_at=now() WHERE id=$5`,
+    [point.lat, point.lng, label, accuracyM, meId],
+  );
+  return { message: 'Location updated.', notify: await coMemberIds(pool, meId) };
+}
+
+export async function addFavourite(pool, meId, input) {
+  return withTx(pool, async (db) => {
+    await mustUser(db, meId);
+    const point = cleanPoint(input && input.point);
+    if (!point) fail('Choose a valid place.');
+    const name = txt(input.name, 80);
+    if (!name) fail('Give this place a name.');
+    const address = txt(input.address, 300);
+    const existing = (await db.query('SELECT * FROM favourite_places WHERE user_id=$1', [meId])).rows;
+    for (const row of existing) {
+      if (distanceKm({ lat: Number(row.lat), lng: Number(row.lng) }, point) < 0.03) {
+        return { message: 'Already in favourites.', id: row.id };
+      }
+    }
+    if (existing.length >= 50) fail('You can save up to 50 favourite places.');
+    const res = await db.query(
+      `INSERT INTO favourite_places (user_id, name, address, lat, lng) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+      [meId, name, address, point.lat, point.lng],
+    );
+    return { message: 'Saved to favourites.', id: res.rows[0].id };
+  });
+}
+
+export async function removeFavourite(pool, meId, favouriteId) {
+  if (!isUuid(favouriteId)) fail('Favourite not found.', 404);
+  const res = await pool.query('DELETE FROM favourite_places WHERE id=$1 AND user_id=$2 RETURNING id', [
+    favouriteId,
+    meId,
+  ]);
+  if (!res.rows.length) fail('Favourite not found.', 404);
+  return { message: 'Removed from favourites.' };
 }
 
 export async function setMode(pool, meId, input) {
@@ -1218,6 +1338,7 @@ export async function triggerOwnSos(pool, meId, input) {
     const me = await mustUser(db, meId);
     const circle = await mustCircle(db, input.circleId);
     if (!(await membership(db, circle.id, meId))) fail("You're not a member of this Circle.");
+    const loc = await saveLocationIfGiven(db, me, input);
     const existing = await db.query(
       "SELECT id FROM alerts WHERE triggered_by=$1 AND status='active' ORDER BY started_at DESC LIMIT 1",
       [meId],
@@ -1256,10 +1377,10 @@ export async function triggerOwnSos(pool, meId, input) {
         tIso,
         useSilent,
         text,
-        Number(me.lat),
-        Number(me.lng),
-        me.location_label,
-        Number(me.accuracy_m),
+        loc.lat,
+        loc.lng,
+        loc.label,
+        loc.accuracyM,
         JSON.stringify(messages),
       ],
     );
@@ -1267,7 +1388,7 @@ export async function triggerOwnSos(pool, meId, input) {
       await addNotification(db, guardian.user_id, {
         type: 'sos',
         title: `${me.name} needs help`,
-        body: `SOS in ${circle.name} · ${me.location_label}`,
+        body: `SOS in ${circle.name} · ${loc.label}`,
         severity: 'critical',
         alertId,
         circleId: circle.id,
@@ -1304,10 +1425,11 @@ export async function setResponderStatus(pool, meId, alertId, input) {
     if (!mem) fail("You're not a member of this Circle.");
     if (!canRespond(mem.role)) fail('Only Guardians can respond to an SOS.');
     if (!me.on_watch) fail('Go on watch to respond to an SOS.');
+    const loc = await saveLocationIfGiven(db, me, input);
 
     const tIso = nowIso();
     const alertPoint = { lat: Number(alert.lat), lng: Number(alert.lng) };
-    const myPoint = { lat: Number(me.lat), lng: Number(me.lng) };
+    const myPoint = { lat: loc.lat, lng: loc.lng };
     const km = status === 'arrived' ? 0.05 : distanceKm(myPoint, alertPoint);
     const eta = etaForPoint(myPoint, alertPoint, status);
     const responder = {
@@ -1394,14 +1516,15 @@ export async function sendSosMessage(pool, meId, alertId, input) {
     const circle = await mustCircle(db, alert.circle_id);
     if (!(await membership(db, circle.id, meId))) fail("You're not a member of this Circle.");
     const shareLocation = input.shareLocation === true;
+    const loc = shareLocation ? await saveLocationIfGiven(db, me, input) : null;
     let body = txt(input.text, 1000);
-    if (shareLocation) body = body || `Shared my live location · ${me.location_label}`;
+    if (shareLocation) body = body || `Shared my live location · ${loc.label}`;
     if (!body) fail('Write a message first.');
     const message = userMessage(me, body, nowIso(), {
       quickReply: input.quickReply === true,
       location: shareLocation,
-      point: shareLocation ? { lat: Number(me.lat), lng: Number(me.lng) } : null,
-      locationLabel: shareLocation ? me.location_label : null,
+      point: shareLocation ? { lat: loc.lat, lng: loc.lng } : null,
+      locationLabel: shareLocation ? loc.label : null,
     });
     const messages = [...(alert.messages ?? []), message];
     await db.query('UPDATE alerts SET messages=$1::jsonb WHERE id=$2', [JSON.stringify(messages), alertId]);
@@ -1539,7 +1662,8 @@ export async function startJourney(pool, meId, input) {
     const destination = { lat: Number(dest.lat), lng: Number(dest.lng) };
     const destinationName = txt(input.destinationName, 120) || 'Destination';
     const destinationPresetId = txt(input.destinationPresetId, 40);
-    const startPoint = { lat: Number(me.lat), lng: Number(me.lng) };
+    const loc = await saveLocationIfGiven(db, me, input);
+    const startPoint = { lat: loc.lat, lng: loc.lng };
     if (distanceKm(startPoint, destination) < 0.2) {
       fail('Choose a destination farther from your current location.');
     }
@@ -1639,7 +1763,7 @@ async function closeJourneySos(db, alertId, systemText, memberRows, travelerId, 
   return true;
 }
 
-export async function checkInJourney(pool, meId, journeyId) {
+export async function checkInJourney(pool, meId, journeyId, input = {}) {
   return withTx(pool, async (db) => {
     const me = await mustUser(db, meId);
     if (!isUuid(journeyId)) fail('Journey not found.', 404);
@@ -1651,7 +1775,8 @@ export async function checkInJourney(pool, meId, journeyId) {
     const t = new Date();
     const tIso = iso(t);
     const share = mergeSettings(me.settings).shareCheckIns;
-    const point = journeyPointAt(journey, t);
+    const loc = share ? await saveLocationIfGiven(db, me, input) : null;
+    const point = loc ? { lat: loc.lat, lng: loc.lng } : journeyPointAt(journey, t);
     const nextIso = iso(new Date(t.getTime() + Number(journey.check_in_interval_minutes) * 60000));
     const events = [
       ...(journey.events ?? []),
@@ -1680,15 +1805,6 @@ export async function checkInJourney(pool, meId, journeyId) {
       "UPDATE journeys SET status='active', last_check_in_at=$1, next_check_in_at=$2, events=$3::jsonb WHERE id=$4",
       [tIso, nextIso, JSON.stringify(events), journey.id],
     );
-    if (share) {
-      await db.query('UPDATE users SET lat=$1, lng=$2, location_label=$3, location_updated_at=$4 WHERE id=$5', [
-        point.lat,
-        point.lng,
-        `En route · ${journey.title}`,
-        tIso,
-        meId,
-      ]);
-    }
     for (const member of members) {
       if (member.user_id === meId) continue;
       await addNotification(db, member.user_id, {
@@ -1804,7 +1920,7 @@ export async function cancelJourney(pool, meId, journeyId) {
         at: tIso,
         label: 'Journey ended',
         note: `You ended this journey. ${circle.name} was told tracking stopped.`,
-        point: journeyPointAt(journey, t),
+        point: { lat: Number(me.lat), lng: Number(me.lng) },
       },
     ];
     const members = await circleMemberRows(db, circle.id);
@@ -1880,7 +1996,7 @@ async function processMissedJourney(db, journey, at) {
   const traveler = (await db.query('SELECT * FROM users WHERE id=$1', [journey.traveler_id])).rows[0];
   if (!traveler) return null;
   const tIso = iso(at);
-  const point = journeyPointAt(journey, at);
+  const point = { lat: Number(traveler.lat), lng: Number(traveler.lng) };
   const cName = circle.name;
   const events = [
     ...(journey.events ?? []),
@@ -1924,7 +2040,7 @@ async function processMissedJourney(db, journey, at) {
     } else {
       const alertId = newId();
       const text = `Missed journey check-in for "${journey.title}". Auto-SOS started — please check on me.`;
-      const label = `En route · ${journey.title}`;
+      const label = traveler.location_label || coordLabel(point);
       const messages = [
         systemMessage(`SOS alert sent to ${cName}. Live location shared.`, tIso),
         userMessage(traveler, text, iso(new Date(at.getTime() + 1))),

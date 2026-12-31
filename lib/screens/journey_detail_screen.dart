@@ -76,9 +76,10 @@ class JourneyDetailScreen extends StatelessWidget {
                   child: NowBuilder(
                     builder: (context, now) {
                       final statusColor = journeyStatusColor(journey.status);
-                      final current = journey.pointAt(now);
-                      final traveled = journey.traveledPath(now);
-                      final remaining = journey.remainingPath(now);
+                      final current = state.journeyPosition(journey, now);
+                      final routeProgress = state.journeyProgress(journey, now);
+                      final traveled = journey.traveledPathAt(routeProgress);
+                      final remaining = journey.remainingPathFrom(routeProgress);
                       final showPath = journey.shareRoute || own;
                       final travelerMember = circle?.memberById(journey.travelerId);
                       final statusLabel = journeyStatusLabel(journey.status);

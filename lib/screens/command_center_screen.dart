@@ -203,11 +203,26 @@ class _CommandCenterScreenState extends State<CommandCenterScreen> {
     final areas = <MapAreaData>[];
     final active = alert.isActive;
     final victim = circle?.memberById(alert.triggeredById);
+    var victimPoint = alert.point;
+    if (state.isLive && active) {
+      if (own) {
+        if (user.point.lat != 0 || user.point.lng != 0) victimPoint = user.point;
+      } else if (alert.livePoint != null) {
+        victimPoint = alert.livePoint!;
+      } else if (victim != null &&
+          victim.isSharingLocation &&
+          (victim.point.lat != 0 || victim.point.lng != 0)) {
+        victimPoint = victim.point;
+      }
+    }
+    final victimAccuracy = state.isLive && active
+        ? (own ? user.locationAccuracyM : (victim?.accuracyM ?? alert.accuracyM))
+        : alert.accuracyM;
 
     pins.add(
       MapPinData(
         id: 'victim',
-        point: alert.point,
+        point: victimPoint,
         label: own ? 'You · needs help' : '${firstNameOf(alert.triggeredByName)} · needs help',
         kind: MapPinKind.victim,
         name: alert.triggeredByName,
@@ -219,8 +234,8 @@ class _CommandCenterScreenState extends State<CommandCenterScreen> {
 
     areas.add(
       MapAreaData(
-        point: alert.point,
-        radiusMeters: math.max(75, alert.accuracyM * 5),
+        point: victimPoint,
+        radiusMeters: math.max(75, victimAccuracy * 5),
         color: AppColors.coral,
       ),
     );
@@ -231,10 +246,11 @@ class _CommandCenterScreenState extends State<CommandCenterScreen> {
     }
     if (linked == null && own) linked = state.activeOwnJourney;
     if (linked != null) {
-      lines.add(MapLineData(points: linked.traveledPath(now), color: AppColors.coral, width: 4.5));
+      final routeProgress = state.journeyProgress(linked, now);
+      lines.add(MapLineData(points: linked.traveledPathAt(routeProgress), color: AppColors.coral, width: 4.5));
       lines.add(
         MapLineData(
-          points: linked.remainingPath(now),
+          points: linked.remainingPathFrom(routeProgress),
           color: Colors.white.withOpacity(0.2),
           width: 3,
         ),
@@ -247,7 +263,9 @@ class _CommandCenterScreenState extends State<CommandCenterScreen> {
       final member = circle?.memberById(responder.memberId);
       if (member == null) continue;
       var point = member.point;
-      if (responder.status == ResponderStatus.arrived) {
+      if (state.isLive) {
+        if (point.lat == 0 && point.lng == 0) point = victimPoint;
+      } else if (responder.status == ResponderStatus.arrived) {
         arrivedIndex++;
         point = DemoData.offsetGeo(alert.point, 0.00024 * arrivedIndex, 0.0003 * arrivedIndex);
       }
@@ -433,7 +451,9 @@ class _CommandCenterScreenState extends State<CommandCenterScreen> {
                       const SizedBox(width: 7),
                       Expanded(
                         child: Text(
-                          isVictim ? '${alert.label} · ±${alert.accuracyM.round()} m' : '${member.locationLabel} · ±${member.accuracyM.round()} m',
+                          isVictim
+                              ? '${alert.liveLabel ?? alert.label} · ±${(alert.liveLabel != null ? member.accuracyM : alert.accuracyM).round()} m'
+                              : '${member.locationLabel} · ±${member.accuracyM.round()} m',
                           style: appText(size: 12.5, weight: FontWeight.w700, color: AppColors.textSoft, height: 1.35),
                         ),
                       ),
@@ -667,7 +687,7 @@ class _CommandCenterScreenState extends State<CommandCenterScreen> {
 
   void _copyUpdate(BuildContext context, AppState state, SosAlert alert) {
     final text = 'SisterSOS alert: ${alert.triggeredByName} — ${alert.message}\n'
-        'Location: ${alert.label} (${alert.point.lat.toStringAsFixed(5)}, ${alert.point.lng.toStringAsFixed(5)})\n'
+        'Location: ${alert.liveLabel ?? alert.label} (${(alert.livePoint ?? alert.point).lat.toStringAsFixed(5)}, ${(alert.livePoint ?? alert.point).lng.toStringAsFixed(5)})\n'
         'Started ${formatClock(alert.startedAt)} · Circle: ${state.circleName(alert.circleId)}';
     copyText(context, text, message: 'Alert update copied. Paste it into any app.');
   }
@@ -1306,7 +1326,7 @@ class _SummaryCard extends StatelessWidget {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  '${alert.label} · ±${alert.accuracyM.round()} m accuracy',
+                  '${alert.liveLabel ?? alert.label} · ±${alert.accuracyM.round()} m accuracy',
                   style: appText(size: 11.5, color: AppColors.muted, height: 1.4),
                 ),
               ),

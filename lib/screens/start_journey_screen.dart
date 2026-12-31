@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
@@ -5,6 +7,7 @@ import '../core/ui_helpers.dart';
 import '../core/utils.dart';
 import '../core/widgets.dart';
 import '../models/models.dart';
+import '../services/places_service.dart';
 import '../state/app_state.dart';
 import 'journey_detail_screen.dart';
 import 'plans_screen.dart';
@@ -19,7 +22,7 @@ class StartJourneyScreen extends StatefulWidget {
 class _StartJourneyScreenState extends State<StartJourneyScreen> {
   final TextEditingController _titleController = TextEditingController();
   bool _didInit = false;
-  String _destinationId = kDestinations.first.id;
+  PlaceResult? _destination;
   String _circleId = '';
   int _interval = 10;
   bool _shareRoute = true;
@@ -36,43 +39,78 @@ class _StartJourneyScreenState extends State<StartJourneyScreen> {
     _didInit = true;
     final state = AppScope.of(context);
     final me = state.user;
-    DestinationPreset picked = kDestinations.first;
-    for (final preset in kDestinations) {
-      if (distanceKm(me.point, preset.point) >= 0.25) {
-        picked = preset;
-        break;
-      }
-    }
-    _destinationId = picked.id;
-    _lastAutoTitle = _defaultTitle(picked);
-    _titleController.text = _lastAutoTitle;
+    _lastAutoTitle = '';
+    _titleController.text = '';
+    _titleController.addListener(_onTitleChanged);
     if (state.circles.isNotEmpty) _circleId = state.circles.first.id;
     _autoSos = me.plan == PlanTier.premium;
+    if (state.isLive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        AppScope.of(context).refreshMyLocation(askPermission: true);
+      });
+    }
   }
 
   @override
   void dispose() {
+    _titleController.removeListener(_onTitleChanged);
     _titleController.dispose();
     super.dispose();
   }
 
-  String _defaultTitle(DestinationPreset preset) {
-    if (preset.id == 'home') return 'Heading home';
-    return 'Heading to ${preset.name}';
+  void _onTitleChanged() {
+    if (mounted) setState(() {});
   }
 
-  DestinationPreset get _preset => destinationPresetById(_destinationId) ?? kDestinations.first;
+  String _defaultTitle(PlaceResult place) {
+    final label = place.name.trim().isEmpty ? 'my destination' : place.name.trim();
+    final title = 'Heading to $label';
+    if (title.length <= 40) return title;
+    return '${title.substring(0, 39).trim()}…';
+  }
 
-  void _selectDestination(DestinationPreset preset) {
+  PlaceResult _placeFromFavourite(FavouritePlace favourite) =>
+      PlaceResult(name: favourite.name, address: favourite.address, point: favourite.point);
+
+  void _selectDestination(PlaceResult place) {
     setState(() {
-      _destinationId = preset.id;
+      _destination = place;
       _error = null;
       final current = _titleController.text.trim();
       if (current.isEmpty || current == _lastAutoTitle) {
-        _lastAutoTitle = _defaultTitle(preset);
+        _lastAutoTitle = _defaultTitle(place);
         _titleController.text = _lastAutoTitle;
       }
     });
+  }
+
+  Future<void> _openPlaceSearch() async {
+    final place = await showAppSheet<PlaceResult>(
+      context,
+      builder: (_) => const AppSheet(
+        title: 'Search places',
+        subtitle: 'Real addresses and landmarks from OpenStreetMap',
+        padding: EdgeInsets.fromLTRB(20, 4, 20, 16),
+        child: _PlaceSearchSheet(),
+      ),
+    );
+    if (place != null && mounted) _selectDestination(place);
+  }
+
+  Future<void> _toggleFavourite(AppState state, PlaceResult place) async {
+    final existing = state.favouriteAt(place.point);
+    final result = existing == null
+        ? await state.addFavourite(place)
+        : await state.removeFavourite(existing.id);
+    if (!mounted || result.ok) return;
+    showAppSnack(context, result.message, icon: Icons.info_outline_rounded, color: AppColors.warning);
+  }
+
+  Future<void> _removeFavourite(AppState state, FavouritePlace favourite) async {
+    final result = await state.removeFavourite(favourite.id);
+    if (!mounted || result.ok) return;
+    showAppSnack(context, result.message, icon: Icons.info_outline_rounded, color: AppColors.warning);
   }
 
   Future<void> _openAutoSosUpsell() async {
@@ -133,13 +171,13 @@ class _StartJourneyScreenState extends State<StartJourneyScreen> {
     if (premium && !_autoSos) setState(() => _autoSos = true);
   }
 
-  Future<void> _start(AppState state, Circle circle, DestinationPreset preset) async {
+  Future<void> _start(AppState state, Circle circle, PlaceResult place) async {
     FocusScope.of(context).unfocus();
     final result = await state.startJourney(
       title: _titleController.text,
-      destinationName: preset.name,
-      destinationPoint: preset.point,
-      destinationPresetId: preset.id,
+      destinationName: place.name,
+      destinationPoint: place.point,
+      destinationPresetId: 'custom',
       circleId: circle.id,
       intervalMinutes: _interval,
       autoSosOnMiss: _autoSos && state.user.plan == PlanTier.premium,
@@ -171,9 +209,10 @@ class _StartJourneyScreenState extends State<StartJourneyScreen> {
             (c) => c.id == _circleId,
             orElse: () => circles.first,
           );
-    final preset = _preset;
-    final km = distanceKm(user.point, preset.point);
-    final tooClose = km < 0.2;
+    final place = _destination;
+    final double? km = place == null ? null : distanceKm(user.point, place.point);
+    final tooClose = km != null && km < 0.2;
+    final favourite = place == null ? null : state.favouriteAt(place.point);
 
     return Scaffold(
       body: AmbientBackground(
@@ -208,26 +247,24 @@ class _StartJourneyScreenState extends State<StartJourneyScreen> {
                           children: [
                             _label('WHERE ARE YOU GOING?'),
                             const SizedBox(height: 9),
-                            GridView.builder(
-                              shrinkWrap: true,
-                              physics: const NeverScrollableScrollPhysics(),
-                              padding: EdgeInsets.zero,
-                              itemCount: kDestinations.length,
-                              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 2,
-                                mainAxisSpacing: 9,
-                                crossAxisSpacing: 9,
-                                mainAxisExtent: 104,
-                              ),
-                              itemBuilder: (context, index) {
-                                final option = kDestinations[index];
-                                return _DestinationTile(
-                                  preset: option,
-                                  selected: option.id == _destinationId,
-                                  startPoint: user.point,
-                                  onTap: () => _selectDestination(option),
-                                );
-                              },
+                            _DestinationPicker(
+                              destination: place,
+                              isFavourite: favourite != null,
+                              onTap: _openPlaceSearch,
+                              onToggleFavourite:
+                                  place == null ? null : () => _toggleFavourite(state, place),
+                              onClear: place == null
+                                  ? null
+                                  : () {
+                                      setState(() {
+                                        _destination = null;
+                                        _error = null;
+                                        if (_titleController.text.trim() == _lastAutoTitle) {
+                                          _titleController.text = '';
+                                          _lastAutoTitle = '';
+                                        }
+                                      });
+                                    },
                             ),
                             if (tooClose) ...[
                               const SizedBox(height: 9),
@@ -241,11 +278,46 @@ class _StartJourneyScreenState extends State<StartJourneyScreen> {
                                   const SizedBox(width: 7),
                                   Expanded(
                                     child: Text(
-                                      'You\'re already close to ${preset.name}. Pick a farther destination to start a journey.',
+                                      'You\'re already close to ${place!.name}. Pick a farther destination to start a journey.',
                                       style: appText(size: 11.3, color: AppColors.warning, height: 1.4),
                                     ),
                                   ),
                                 ],
+                              ),
+                            ],
+                            const SizedBox(height: 16),
+                            _label('FAVOURITE PLACES'),
+                            const SizedBox(height: 9),
+                            if (state.favourites.isEmpty)
+                              Text(
+                                'Search for an address and tap the star to save it here for next time.',
+                                style: appText(size: 11.6, color: AppColors.muted, height: 1.45),
+                              )
+                            else
+                              SizedBox(
+                                height: 86,
+                                child: ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  physics: const BouncingScrollPhysics(),
+                                  itemCount: state.favourites.length,
+                                  separatorBuilder: (_, __) => const SizedBox(width: 9),
+                                  itemBuilder: (context, index) {
+                                    final item = state.favourites[index];
+                                    final selected = place != null && distanceKm(place.point, item.point) < 0.03;
+                                    return _FavouritePlaceCard(
+                                      favourite: item,
+                                      selected: selected,
+                                      onTap: () => _selectDestination(_placeFromFavourite(item)),
+                                      onRemove: () => _removeFavourite(state, item),
+                                    );
+                                  },
+                                ),
+                              ),
+                            if (!state.isLive && place == null) ...[
+                              const SizedBox(height: 9),
+                              Text(
+                                'Local preview starts every journey from Soho, London.',
+                                style: appText(size: 10.8, color: AppColors.mutedDark, height: 1.4),
                               ),
                             ],
                             const SizedBox(height: 20),
@@ -329,86 +401,114 @@ class _StartJourneyScreenState extends State<StartJourneyScreen> {
                             const SizedBox(height: 20),
                             _label('JOURNEY PREVIEW'),
                             const SizedBox(height: 9),
-                            NowBuilder(
-                              builder: (context, now) {
-                                final walkMin = walkingMinutes(km);
-                                final arrival = now.add(Duration(minutes: walkMin + 2));
-                                return AppCard(
-                                  padding: const EdgeInsets.all(15),
-                                  radius: 22,
-                                  gradient: const LinearGradient(
-                                    colors: [Color(0xFF1F1829), Color(0xFF15111C)],
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                  ),
-                                  borderColor: AppColors.violet.withOpacity(0.24),
-                                  child: Column(
-                                    children: [
-                                      Row(
-                                        children: [
-                                          IconBadge(
-                                            icon: destinationIconFor(preset.iconKey),
-                                            color: AppColors.coral,
-                                            size: 40,
-                                            iconSize: 19,
-                                            radius: 13,
-                                          ),
-                                          const SizedBox(width: 11),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  '${_titleController.text.trim().isEmpty ? 'My journey' : _titleController.text.trim()} → ${preset.name}',
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: appText(size: 13.5, weight: FontWeight.w800),
-                                                ),
-                                                const SizedBox(height: 2),
-                                                Text(
-                                                  '${selectedCircle.name} · checking in every $_interval min',
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: appText(size: 11, color: AppColors.muted),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
+                            if (place == null)
+                              Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surface,
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(color: AppColors.border),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const IconBadge(
+                                      icon: Icons.travel_explore_rounded,
+                                      color: AppColors.violet,
+                                      size: 36,
+                                      iconSize: 18,
+                                      radius: 12,
+                                    ),
+                                    const SizedBox(width: 11),
+                                    Expanded(
+                                      child: Text(
+                                        'Pick a destination above to see distance, walk time and arrival estimate.',
+                                        style: appText(size: 11.8, color: AppColors.muted, height: 1.42),
                                       ),
-                                      const SizedBox(height: 13),
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: _PreviewMetric(
-                                              value: formatDistanceKm(km),
-                                              label: 'Distance',
-                                              icon: Icons.straighten_rounded,
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else
+                              NowBuilder(
+                                builder: (context, now) {
+                                  final walkMin = walkingMinutes(km!);
+                                  final arrival = now.add(Duration(minutes: walkMin + 2));
+                                  return AppCard(
+                                    padding: const EdgeInsets.all(15),
+                                    radius: 22,
+                                    gradient: const LinearGradient(
+                                      colors: [Color(0xFF1F1829), Color(0xFF15111C)],
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                    ),
+                                    borderColor: AppColors.violet.withOpacity(0.24),
+                                    child: Column(
+                                      children: [
+                                        Row(
+                                          children: [
+                                            const IconBadge(
+                                              icon: Icons.place_rounded,
+                                              color: AppColors.coral,
+                                              size: 40,
+                                              iconSize: 19,
+                                              radius: 13,
                                             ),
-                                          ),
-                                          const SizedBox(width: 7),
-                                          Expanded(
-                                            child: _PreviewMetric(
-                                              value: '$walkMin min',
-                                              label: 'Walk time',
-                                              icon: Icons.directions_walk_rounded,
+                                            const SizedBox(width: 11),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    '${_titleController.text.trim().isEmpty ? 'My journey' : _titleController.text.trim()} → ${place.name}',
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: appText(size: 13.5, weight: FontWeight.w800),
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    '${selectedCircle.name} · checking in every $_interval min',
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: appText(size: 11, color: AppColors.muted),
+                                                  ),
+                                                ],
+                                              ),
                                             ),
-                                          ),
-                                          const SizedBox(width: 7),
-                                          Expanded(
-                                            child: _PreviewMetric(
-                                              value: formatClock(arrival),
-                                              label: 'Est. arrival',
-                                              icon: Icons.schedule_rounded,
+                                          ],
+                                        ),
+                                        const SizedBox(height: 13),
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: _PreviewMetric(
+                                                value: formatDistanceKm(km),
+                                                label: 'Distance',
+                                                icon: Icons.straighten_rounded,
+                                              ),
                                             ),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
+                                            const SizedBox(width: 7),
+                                            Expanded(
+                                              child: _PreviewMetric(
+                                                value: '$walkMin min',
+                                                label: 'Walk time',
+                                                icon: Icons.directions_walk_rounded,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 7),
+                                            Expanded(
+                                              child: _PreviewMetric(
+                                                value: formatClock(arrival),
+                                                label: 'Est. arrival',
+                                                icon: Icons.schedule_rounded,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
                             if (_error != null) ...[
                               const SizedBox(height: 12),
                               Container(
@@ -454,13 +554,13 @@ class _StartJourneyScreenState extends State<StartJourneyScreen> {
                             GradientButton(
                               label: 'Start monitored journey',
                               icon: Icons.play_arrow_rounded,
-                              onPressed: tooClose ? null : () => _start(state, selectedCircle, preset),
+                              onPressed: place == null || tooClose ? null : () => _start(state, selectedCircle, place),
                             ),
                             const SizedBox(height: 12),
                             Text(
                               state.isLive
-                                  ? 'Live journey: your Circle can follow your progress and gets alerted if you miss a check-in.'
-                                  : 'Local preview: travel along the route is simulated. Live GPS tracking arrives with the cloud backend.',
+                                  ? 'Live journey: your phone shares its real location and your Circle follows your progress. They get alerted if you miss a check-in.'
+                                  : 'Local preview: travel along the route is simulated from Soho, London.',
                               textAlign: TextAlign.center,
                               style: appText(size: 10.5, color: AppColors.mutedDark, height: 1.45),
                             ),
@@ -481,80 +581,428 @@ class _StartJourneyScreenState extends State<StartJourneyScreen> {
       );
 }
 
-class _DestinationTile extends StatelessWidget {
-  final DestinationPreset preset;
-  final bool selected;
-  final GeoPoint startPoint;
+class _DestinationPicker extends StatelessWidget {
+  final PlaceResult? destination;
+  final bool isFavourite;
   final VoidCallback onTap;
+  final VoidCallback? onToggleFavourite;
+  final VoidCallback? onClear;
 
-  const _DestinationTile({
-    required this.preset,
-    required this.selected,
-    required this.startPoint,
+  const _DestinationPicker({
+    required this.destination,
+    required this.isFavourite,
     required this.onTap,
+    this.onToggleFavourite,
+    this.onClear,
   });
 
   @override
   Widget build(BuildContext context) {
-    final km = distanceKm(startPoint, preset.point);
-    final minutes = walkingMinutes(km);
+    final place = destination;
+    final hasPlace = place != null;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: EdgeInsets.fromLTRB(12, 11, hasPlace ? 4 : 10, 11),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: hasPlace ? AppColors.coral.withOpacity(0.65) : AppColors.border,
+            width: hasPlace ? 1.4 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            IconBadge(
+              icon: hasPlace ? Icons.place_rounded : Icons.search_rounded,
+              color: hasPlace ? AppColors.coral : AppColors.violet,
+              size: 38,
+              iconSize: 18,
+              radius: 12,
+              filled: hasPlace,
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    hasPlace ? place.name : 'Search an address or place',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: appText(
+                      size: 13.6,
+                      weight: FontWeight.w800,
+                      color: hasPlace ? AppColors.text : AppColors.textSoft,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    hasPlace
+                        ? (place.address.isEmpty ? 'Real address' : place.address)
+                        : 'Street, landmark or postcode',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: appText(size: 10.8, color: AppColors.muted, height: 1.35),
+                  ),
+                ],
+              ),
+            ),
+            if (hasPlace) ...[
+              IconButton(
+                tooltip: isFavourite ? 'Remove from favourites' : 'Save to favourites',
+                visualDensity: VisualDensity.compact,
+                onPressed: onToggleFavourite,
+                icon: Icon(
+                  isFavourite ? Icons.star_rounded : Icons.star_border_rounded,
+                  color: isFavourite ? AppColors.warning : AppColors.muted,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Clear destination',
+                visualDensity: VisualDensity.compact,
+                onPressed: onClear,
+                icon: const Icon(Icons.close_rounded, color: AppColors.muted),
+              ),
+            ] else
+              const Icon(Icons.chevron_right_rounded, color: AppColors.muted),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FavouritePlaceCard extends StatelessWidget {
+  final FavouritePlace favourite;
+  final bool selected;
+  final VoidCallback onTap;
+  final VoidCallback onRemove;
+
+  const _FavouritePlaceCard({
+    required this.favourite,
+    required this.selected,
+    required this.onTap,
+    required this.onRemove,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     final color = selected ? AppColors.coral : AppColors.violet;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.all(11),
+        width: 214,
+        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
         decoration: BoxDecoration(
           color: selected ? AppColors.coral.withOpacity(0.12) : AppColors.surface,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: selected ? AppColors.coral.withOpacity(0.75) : AppColors.border,
-            width: selected ? 1.5 : 1,
+            color: selected ? AppColors.coral.withOpacity(0.7) : AppColors.border,
+            width: selected ? 1.4 : 1,
           ),
-          boxShadow: selected
-              ? [BoxShadow(color: AppColors.coral.withOpacity(0.16), blurRadius: 18, offset: const Offset(0, 8))]
-              : null,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Row(
           children: [
-            Row(
-              children: [
-                IconBadge(
-                  icon: destinationIconFor(preset.iconKey),
-                  color: color,
-                  size: 34,
-                  iconSize: 17,
-                  radius: 11,
-                  filled: selected,
-                ),
-                const Spacer(),
-                if (selected)
-                  Container(
-                    width: 19,
-                    height: 19,
-                    decoration: const BoxDecoration(color: AppColors.coral, shape: BoxShape.circle),
-                    alignment: Alignment.center,
-                    child: const Icon(Icons.check_rounded, size: 13, color: Colors.white),
+            IconBadge(icon: Icons.star_rounded, color: color, size: 32, iconSize: 16, radius: 11),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    favourite.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: appText(size: 12.5, weight: FontWeight.w800),
                   ),
-              ],
+                  const SizedBox(height: 2),
+                  Text(
+                    favourite.address.isEmpty ? 'Saved place' : favourite.address,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: appText(size: 9.8, color: AppColors.muted, height: 1.3),
+                  ),
+                ],
+              ),
             ),
-            const Spacer(),
-            Text(
-              preset.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: appText(size: 13.5, weight: FontWeight.w800, letterSpacing: -0.1),
-            ),
-            const SizedBox(height: 1),
-            Text(
-              '${preset.subtitle} · ${formatDistanceKm(km)} · $minutes min',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: appText(size: 10, color: AppColors.muted),
+            IconButton(
+              tooltip: 'Remove favourite',
+              visualDensity: VisualDensity.compact,
+              onPressed: onRemove,
+              icon: const Icon(Icons.close_rounded, size: 16, color: AppColors.muted),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PlaceSearchSheet extends StatefulWidget {
+  const _PlaceSearchSheet();
+
+  @override
+  State<_PlaceSearchSheet> createState() => _PlaceSearchSheetState();
+}
+
+class _PlaceSearchSheetState extends State<_PlaceSearchSheet> {
+  final TextEditingController _controller = TextEditingController();
+  Timer? _debounce;
+  int _requestId = 0;
+  bool _loading = false;
+  bool _searched = false;
+  String? _error;
+  List<PlaceResult> _results = const [];
+  String _lastQuery = '';
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _resetResults() {
+    _requestId++;
+    setState(() {
+      _results = const [];
+      _loading = false;
+      _error = null;
+      _searched = false;
+      _lastQuery = '';
+    });
+  }
+
+  void _onChanged(String raw) {
+    final query = raw.trim();
+    _debounce?.cancel();
+    if (query == _lastQuery && query.isNotEmpty) return;
+    if (query.length < 3) {
+      _resetResults();
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    _debounce = Timer(const Duration(milliseconds: 650), () => _search(query));
+  }
+
+  Future<void> _search(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.length < 3) return;
+    final state = AppScope.of(context);
+    final id = ++_requestId;
+    setState(() {
+      _loading = true;
+      _error = null;
+      _lastQuery = trimmed;
+    });
+    try {
+      final results = await state.searchPlaces(trimmed);
+      if (!mounted || id != _requestId) return;
+      setState(() {
+        _results = results;
+        _loading = false;
+        _searched = true;
+      });
+    } on PlacesException catch (error) {
+      if (!mounted || id != _requestId) return;
+      setState(() {
+        _results = const [];
+        _loading = false;
+        _searched = true;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted || id != _requestId) return;
+      setState(() {
+        _results = const [];
+        _loading = false;
+        _searched = true;
+        _error = 'Address search is not available right now. Try again.';
+      });
+    }
+  }
+
+  Future<void> _toggleFavourite(AppState state, PlaceResult place) async {
+    final existing = state.favouriteAt(place.point);
+    final result = existing == null
+        ? await state.addFavourite(place)
+        : await state.removeFavourite(existing.id);
+    if (!mounted) return;
+    if (!result.ok) {
+      showAppSnack(context, result.message, icon: Icons.info_outline_rounded, color: AppColors.warning);
+      return;
+    }
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _controller,
+          autofocus: true,
+          textInputAction: TextInputAction.search,
+          onChanged: _onChanged,
+          onSubmitted: (value) {
+            _debounce?.cancel();
+            final query = value.trim();
+            if (query.length >= 3) _search(query);
+          },
+          style: appText(size: 14, weight: FontWeight.w700),
+          decoration: InputDecoration(
+            hintText: 'Street, landmark or postcode',
+            prefixIcon: const Icon(Icons.search_rounded, color: AppColors.muted),
+            suffixIcon: _controller.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear search',
+                    icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.muted),
+                    onPressed: () {
+                      _debounce?.cancel();
+                      _controller.clear();
+                      _resetResults();
+                    },
+                  ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (_loading)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 28),
+            child: Center(
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.4, color: AppColors.coral),
+              ),
+            ),
+          )
+        else if (_error != null)
+          Container(
+            padding: const EdgeInsets.all(13),
+            decoration: BoxDecoration(
+              color: AppColors.warning.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.warning.withOpacity(0.3)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(top: 1),
+                  child: Icon(Icons.info_outline_rounded, size: 16, color: AppColors.warning),
+                ),
+                const SizedBox(width: 8),
+                Expanded(child: Text(_error!, style: appText(size: 12, color: AppColors.textSoft, height: 1.42))),
+              ],
+            ),
+          )
+        else if (!_searched)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Text(
+              'Type at least 3 characters and choose the right address. Tap the star to save it to your favourites.',
+              style: appText(size: 12, color: AppColors.muted, height: 1.5),
+            ),
+          )
+        else if (_results.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Text(
+              'No places matched "${_controller.text.trim()}". Try a street name, postcode or landmark.',
+              style: appText(size: 12, color: AppColors.muted, height: 1.5),
+            ),
+          )
+        else
+          for (final place in _results) ...[
+            _PlaceResultTile(
+              place: place,
+              favourite: state.favouriteAt(place.point) != null,
+              onTap: () => Navigator.of(context).pop(place),
+              onToggleFavourite: () => _toggleFavourite(state, place),
+            ),
+            const SizedBox(height: 8),
+          ],
+        const SizedBox(height: 6),
+        Text(
+          'Search by OpenStreetMap Nominatim. Check the address before you choose it.',
+          style: appText(size: 10.2, color: AppColors.mutedDark, height: 1.4),
+        ),
+      ],
+    );
+  }
+}
+
+class _PlaceResultTile extends StatelessWidget {
+  final PlaceResult place;
+  final bool favourite;
+  final VoidCallback onTap;
+  final VoidCallback onToggleFavourite;
+
+  const _PlaceResultTile({
+    required this.place,
+    required this.favourite,
+    required this.onTap,
+    required this.onToggleFavourite,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surfaceHigh,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+          child: Row(
+            children: [
+              const IconBadge(icon: Icons.place_rounded, color: AppColors.coral, size: 36, iconSize: 17, radius: 12),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      place.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: appText(size: 13, weight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      place.address,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: appText(size: 10.5, color: AppColors.muted, height: 1.35),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: favourite ? 'Remove from favourites' : 'Save to favourites',
+                visualDensity: VisualDensity.compact,
+                onPressed: onToggleFavourite,
+                icon: Icon(
+                  favourite ? Icons.star_rounded : Icons.star_border_rounded,
+                  color: favourite ? AppColors.warning : AppColors.muted,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

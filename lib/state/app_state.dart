@@ -10,7 +10,9 @@ import '../core/utils.dart';
 import '../data/demo_data.dart';
 import '../models/models.dart';
 import '../services/api_client.dart';
+import '../services/location_service.dart';
 import '../services/notification_service.dart';
+import '../services/places_service.dart';
 
 class _PendingReply {
   final String alertId;
@@ -18,6 +20,14 @@ class _PendingReply {
   final String text;
 
   _PendingReply({required this.alertId, required this.dueAt, required this.text});
+}
+
+class _ResolvedLocation {
+  final GeoPoint point;
+  final String label;
+  final double accuracyM;
+
+  const _ResolvedLocation(this.point, this.label, this.accuracyM);
 }
 
 /// Single source of truth for SisterSOS.
@@ -29,15 +39,24 @@ class _PendingReply {
 /// - **Local preview**: a device-only demo saved in SharedPreferences with a
 ///   one-second simulated safety engine.
 class AppState extends ChangeNotifier {
-  AppState({NotificationService? notificationService, ApiClient? apiClient})
-      : _notifications = notificationService ?? NotificationService(),
+  AppState({
+    NotificationService? notificationService,
+    ApiClient? apiClient,
+    LocationService? locationService,
+    PlacesService? placesService,
+  })  : _notifications = notificationService ?? NotificationService(),
+        _location = locationService ?? LocationService(),
+        _places = placesService ?? PlacesService(),
         api = apiClient ?? ApiClient();
 
   static const String _storageKey = 'sistersos_snapshot_v1';
   static const String _liveCacheKey = 'sistersos_live_cache_v1';
   static const String _sessionKey = 'sistersos_live_session_v1';
+  static const String _locationAskKey = 'sistersos_location_asked_v1';
 
   final NotificationService _notifications;
+  final LocationService _location;
+  final PlacesService _places;
   final ApiClient api;
   final Random _random = Random();
   final List<_PendingReply> _pendingReplies = [];
@@ -46,6 +65,7 @@ class AppState extends ChangeNotifier {
   Timer? _timer;
   Timer? _pollTimer;
   Timer? _syncDebounce;
+  Timer? _locationTimer;
   bool _initialized = false;
   bool _engineBusy = false;
   int _simCounter = 0;
@@ -54,12 +74,20 @@ class AppState extends ChangeNotifier {
   bool _livePushEnabled = false;
   bool _syncing = false;
   bool _syncAgain = false;
+  bool _locationBusy = false;
+  bool _locationAsked = false;
+  bool _locationDenied = false;
   bool restoringSession = false;
   bool liveRealtimeConnected = false;
   bool liveOffline = false;
   String? _lastActionError;
   String? _lastAuthError;
   Set<String> _knownNotificationIds = <String>{};
+  GeoPoint? _lastPushedPoint;
+  DateTime? _lastLocationPushAt;
+  GeoPoint? _lastGeocodedPoint;
+  String? _lastGeocodedLabel;
+  DateTime? _lastGeocodeAt;
 
   UserProfile? profile;
   List<Circle> circles = [];
@@ -68,6 +96,7 @@ class AppState extends ChangeNotifier {
   List<AppNotification> notifications = [];
   List<JoinRequest> joinRequests = [];
   List<CircleInvite> invites = [];
+  List<FavouritePlace> favourites = [];
   PrivacySettings settings = const PrivacySettings();
 
   final ValueNotifier<DateTime> now = ValueNotifier<DateTime>(DateTime.now());
@@ -90,6 +119,9 @@ class AppState extends ChangeNotifier {
 
   String? get lastActionError => _lastActionError;
   String? get lastAuthError => _lastAuthError;
+
+  /// True when the phone refused or blocked location permission.
+  bool get locationDenied => _locationDenied;
 
   UserProfile get user => profile!;
 
@@ -142,6 +174,7 @@ class AppState extends ChangeNotifier {
     _timer?.cancel();
     _pollTimer?.cancel();
     _syncDebounce?.cancel();
+    _locationTimer?.cancel();
     api.onSyncSignal = null;
     api.onConnectionChanged = null;
     api.dispose();
@@ -168,6 +201,7 @@ class AppState extends ChangeNotifier {
     journeys = snapshot.journeys;
     notifications = snapshot.notifications;
     joinRequests = snapshot.joinRequests;
+    favourites = snapshot.favourites;
     invites = const [];
     settings = snapshot.settings;
     _live = false;
@@ -189,6 +223,7 @@ class AppState extends ChangeNotifier {
       circles: circles,
       alerts: alerts,
       journeys: journeys,
+      favourites: favourites,
       notifications: notifications,
       joinRequests: joinRequests,
       invites: invites,
@@ -221,6 +256,7 @@ class AppState extends ChangeNotifier {
     circles = snapshot.circles;
     alerts = snapshot.alerts;
     journeys = snapshot.journeys;
+    favourites = snapshot.favourites;
     notifications = snapshot.notifications;
     joinRequests = snapshot.joinRequests;
     invites = snapshot.invites;
@@ -326,6 +362,16 @@ class AppState extends ChangeNotifier {
       if (!_live || _syncing || liveRealtimeConnected || api.token == null) return;
       unawaited(refreshLive(realtime: true));
     });
+    _locationTimer ??= Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!_live || api.token == null) return;
+      unawaited(syncMyLocation());
+    });
+    if (!_locationAsked) {
+      _locationAsked = true;
+      final askedBefore = _prefs?.getBool(_locationAskKey) ?? false;
+      if (!askedBefore) _prefs?.setBool(_locationAskKey, true);
+      unawaited(syncMyLocation(requestPermission: !askedBefore, force: true));
+    }
   }
 
   void _stopLiveBackground() {
@@ -333,6 +379,8 @@ class AppState extends ChangeNotifier {
     _pollTimer = null;
     _syncDebounce?.cancel();
     _syncDebounce = null;
+    _locationTimer?.cancel();
+    _locationTimer = null;
     api.disconnectRealtime();
     liveRealtimeConnected = false;
   }
@@ -410,11 +458,20 @@ class AppState extends ChangeNotifier {
     circles = [];
     alerts = [];
     journeys = [];
+    favourites = [];
     notifications = [];
     joinRequests = [];
     invites = [];
     settings = const PrivacySettings();
     _pendingReplies.clear();
+    _locationBusy = false;
+    _locationAsked = false;
+    _locationDenied = false;
+    _lastPushedPoint = null;
+    _lastLocationPushAt = null;
+    _lastGeocodedPoint = null;
+    _lastGeocodedLabel = null;
+    _lastGeocodeAt = null;
     tabIndex = 0;
     notifyListeners();
   }
@@ -466,6 +523,238 @@ class AppState extends ChangeNotifier {
 
   String _newId(String prefix) =>
       '$prefix-${DateTime.now().microsecondsSinceEpoch}-${100 + _random.nextInt(900)}';
+
+  // ---------------------------------------------------------------------------
+  // Real phone location
+  // ---------------------------------------------------------------------------
+
+  Future<DeviceLocation?> _resolveDeviceLocation({bool requestPermission = false}) async {
+    try {
+      final fix = await _location.currentLocation(requestPermission: requestPermission);
+      if (_locationDenied) {
+        _locationDenied = false;
+        notifyListeners();
+      }
+      return fix;
+    } on LocationException catch (error) {
+      if (error.permissionDenied && !_locationDenied) {
+        _locationDenied = true;
+        notifyListeners();
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Turns a GPS point into a readable address label, with caching for nearby fixes.
+  Future<String> _labelForLocation(GeoPoint point) async {
+    final now = DateTime.now();
+    final cachedPoint = _lastGeocodedPoint;
+    final cachedLabel = _lastGeocodedLabel;
+    final cachedAt = _lastGeocodeAt;
+    if (cachedPoint != null && cachedLabel != null && cachedAt != null) {
+      final away = distanceKm(cachedPoint, point);
+      if (away < 0.06 && now.difference(cachedAt) < const Duration(minutes: 10)) return cachedLabel;
+      if (away < 0.35 && now.difference(cachedAt) < const Duration(minutes: 3)) return cachedLabel;
+    }
+    final label = await _places.reverseLabel(point);
+    if (label != null && label.isNotEmpty) {
+      _lastGeocodedPoint = point;
+      _lastGeocodedLabel = label;
+      _lastGeocodeAt = now;
+      return label;
+    }
+    if (cachedPoint != null && cachedLabel != null && distanceKm(cachedPoint, point) < 0.35) {
+      return cachedLabel;
+    }
+    return '${point.lat.toStringAsFixed(4)}, ${point.lng.toStringAsFixed(4)}';
+  }
+
+  /// A ready label for an action: a nearby cached address, the last real address,
+  /// or plain coordinates. Address lookup then finishes in the background sync.
+  String _quickLabel(GeoPoint point) {
+    final cachedPoint = _lastGeocodedPoint;
+    final cachedLabel = _lastGeocodedLabel;
+    if (cachedPoint != null && cachedLabel != null && distanceKm(cachedPoint, point) < 0.35) {
+      return cachedLabel;
+    }
+    final me = profile;
+    final lastPoint = _lastPushedPoint;
+    if (me != null &&
+        lastPoint != null &&
+        distanceKm(lastPoint, point) < 0.06 &&
+        me.locationLabel.isNotEmpty) {
+      return me.locationLabel;
+    }
+    return '${point.lat.toStringAsFixed(5)}, ${point.lng.toStringAsFixed(5)}';
+  }
+
+  /// The last real fix sent this session, when it is still recent (under 3 minutes).
+  _ResolvedLocation? _cachedRealLocation(UserProfile me) {
+    final point = _lastPushedPoint;
+    final at = _lastLocationPushAt;
+    if (point == null || at == null) return null;
+    if (DateTime.now().difference(at) > const Duration(minutes: 3)) return null;
+    return _ResolvedLocation(point, _quickLabel(point), me.locationAccuracyM);
+  }
+
+  /// Fresh GPS fix for an action (SOS, journey, check-in), with a quick label.
+  Future<_ResolvedLocation> _freshLocationFor({required UserProfile me}) async {
+    final fix = await _resolveDeviceLocation();
+    if (fix == null) {
+      return _cachedRealLocation(me) ?? _ResolvedLocation(me.point, me.locationLabel, me.locationAccuracyM);
+    }
+    return _ResolvedLocation(fix.point, _quickLabel(fix.point), fix.accuracyM);
+  }
+
+  /// Sends the phone's real position to the server and saves a readable address label.
+  Future<void> syncMyLocation({bool requestPermission = false, bool force = false}) async {
+    if (!_live || api.token == null || _locationBusy) return;
+    _locationBusy = true;
+    try {
+      final fix = await _resolveDeviceLocation(requestPermission: requestPermission);
+      if (fix == null) return;
+      final now = DateTime.now();
+      final lastPoint = _lastPushedPoint;
+      final lastAt = _lastLocationPushAt;
+      if (!force &&
+          lastPoint != null &&
+          lastAt != null &&
+          distanceKm(lastPoint, fix.point) < 0.015 &&
+          now.difference(lastAt) < const Duration(seconds: 60)) {
+        return;
+      }
+      final label = await _labelForLocation(fix.point);
+      if (!_live || api.token == null) return;
+      final res = await api.updateLocation(
+        point: fix.point.toJson(),
+        label: label,
+        accuracyM: fix.accuracyM,
+      );
+      _lastPushedPoint = fix.point;
+      _lastLocationPushAt = DateTime.now();
+      final sync = res.sync;
+      if (sync != null && _live) {
+        liveOffline = false;
+        _applyLiveSnapshot(sync, realtime: false);
+      }
+    } on ApiException catch (error) {
+      if (error.isUnauthorized) {
+        _clearLiveSession(message: 'Your session ended. Sign in again.');
+      } else if (error.isNetwork && _live) {
+        liveOffline = true;
+        notifyListeners();
+      }
+    } catch (_) {
+      // Keep the last known location; the next tick tries again.
+    } finally {
+      _locationBusy = false;
+    }
+  }
+
+  /// User-facing location retry, for example from the home location pill.
+  Future<bool> refreshMyLocation({bool askPermission = true}) async {
+    if (!_live) return false;
+    var waited = 0;
+    while (_locationBusy && waited < 30) {
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      waited++;
+    }
+    await syncMyLocation(requestPermission: askPermission, force: true);
+    return !_locationDenied;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Favourite places & address search
+  // ---------------------------------------------------------------------------
+
+  /// Finds a saved place close to [point] (within about 30 m).
+  FavouritePlace? favouriteAt(GeoPoint point) {
+    for (final favourite in favourites) {
+      if (distanceKm(favourite.point, point) < 0.03) return favourite;
+    }
+    return null;
+  }
+
+  Future<List<PlaceResult>> searchPlaces(String query) => _places.search(query);
+
+  Future<ActionResult> addFavourite(PlaceResult place) async {
+    final name = place.name.trim();
+    if (name.isEmpty) return ActionResult.failure('Give this place a name.');
+    if (!_live) {
+      if (favouriteAt(place.point) != null) return ActionResult.success('Already in favourites.');
+      if (favourites.length >= 50) return ActionResult.failure('You can save up to 50 favourite places.');
+      favourites = [
+        ...favourites,
+        FavouritePlace(
+          id: _newId('fav'),
+          name: name.length > 80 ? name.substring(0, 80).trim() : name,
+          address: place.address.length > 300 ? place.address.substring(0, 300).trim() : place.address,
+          point: place.point,
+          createdAt: DateTime.now(),
+        ),
+      ];
+      _persist();
+      notifyListeners();
+      return ActionResult.success('Saved to favourites.');
+    }
+    return _runLive(
+      () => api.addFavourite(name: name, address: place.address, point: place.point.toJson()),
+    );
+  }
+
+  Future<ActionResult> removeFavourite(String favouriteId) async {
+    if (_live) return _runLive(() => api.removeFavourite(favouriteId));
+    final before = favourites.length;
+    favourites = favourites.where((f) => f.id != favouriteId).toList();
+    if (favourites.length == before) return ActionResult.failure('Favourite not found.');
+    _persist();
+    notifyListeners();
+    return ActionResult.success('Removed from favourites.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Journey position on the map
+  // ---------------------------------------------------------------------------
+
+  /// The traveler's real location in live mode, or the simulated route point in local preview.
+  GeoPoint journeyPosition(Journey journey, DateTime now) {
+    if (_live) {
+      if (journey.status == JourneyStatus.arrived) return journey.destination;
+      if (journey.isActive) {
+        final me = profile;
+        if (me != null && journey.isOwn(me.id) && (me.point.lat != 0 || me.point.lng != 0)) {
+          return me.point;
+        }
+        final live = journey.livePoint;
+        if (live != null && (live.lat != 0 || live.lng != 0)) return live;
+        final member = circleById(journey.circleId)?.memberById(journey.travelerId);
+        if (member != null && member.isSharingLocation && (member.point.lat != 0 || member.point.lng != 0)) {
+          return member.point;
+        }
+      }
+      // No real fix is available yet. Keep the last real journey point and never simulate in live mode.
+      for (final event in journey.events.reversed) {
+        final point = event.point;
+        if (point != null && (point.lat != 0 || point.lng != 0)) return point;
+      }
+      if (journey.route.isNotEmpty) return journey.route.first;
+      return journey.destination;
+    }
+    return journey.pointAt(now);
+  }
+
+  /// Progress along the planned route (0..1) for the real live position.
+  double journeyProgress(Journey journey, DateTime now) {
+    if (_live && journey.route.length > 1) {
+      if (journey.status == JourneyStatus.arrived) return 1.0;
+      if (journey.isActive || journey.status == JourneyStatus.cancelled) {
+        return progressAlongRoute(journeyPosition(journey, now), journey.route);
+      }
+    }
+    return journey.progressAt(now);
+  }
 
   // ---------------------------------------------------------------------------
   // Getters
@@ -660,6 +949,7 @@ class AppState extends ChangeNotifier {
     liveOffline = false;
     _lastAuthError = null;
     _applyLiveSnapshot(sync, realtime: false);
+    _locationAsked = false;
     _startLiveBackground();
     return ActionResult.success(res.message);
   }
@@ -767,11 +1057,13 @@ class AppState extends ChangeNotifier {
     circles = [];
     alerts = [];
     journeys = [];
+    favourites = [];
     notifications = [];
     joinRequests = [];
     invites = [];
     settings = const PrivacySettings();
     _pendingReplies.clear();
+    _locationDenied = false;
     tabIndex = 0;
     _persist();
     notifyListeners();
@@ -1460,7 +1752,20 @@ class AppState extends ChangeNotifier {
     if (_live) {
       _lastActionError = null;
       try {
-        final res = await api.triggerSos(circleId: circleId, silent: silent);
+        // Send SOS at once with the last real fix when it is recent; GPS and the address
+        // label refresh in the background after the alert is on its way.
+        final cached = _cachedRealLocation(me);
+        final location = cached ?? await _freshLocationFor(me: me);
+        final res = await api.triggerSos(
+          circleId: circleId,
+          silent: silent,
+          point: location.point.toJson(),
+          label: location.label,
+          accuracyM: location.accuracyM,
+        );
+        _lastPushedPoint = location.point;
+        _lastLocationPushAt = DateTime.now();
+        if (cached != null) unawaited(syncMyLocation(force: true));
         final sync = res.sync;
         if (sync != null && _live) {
           liveOffline = false;
@@ -1650,7 +1955,21 @@ class AppState extends ChangeNotifier {
     final me = profile;
     if (me == null) return ActionResult.failure('No profile loaded.');
     if (_live) {
-      return _runLive(() => api.setResponderStatus(alertId, status.toString().split('.').last));
+      final sharePoint = status != ResponderStatus.unable;
+      final location = sharePoint ? await _freshLocationFor(me: me) : null;
+      final res = await _runLive(() => api.setResponderStatus(
+            alertId,
+            status.toString().split('.').last,
+            point: location?.point.toJson(),
+            label: location?.label,
+            accuracyM: location?.accuracyM,
+          ));
+      if (res.ok && location != null) {
+        _lastPushedPoint = location.point;
+        _lastLocationPushAt = DateTime.now();
+        unawaited(syncMyLocation(force: true));
+      }
+      return res;
     }
     final ai = alerts.indexWhere((a) => a.id == alertId);
     if (ai < 0) return ActionResult.failure('SOS not found.');
@@ -1732,12 +2051,22 @@ class AppState extends ChangeNotifier {
     final me = profile;
     if (me == null) return ActionResult.failure('No profile loaded.');
     if (_live) {
-      return _runLive(() => api.sendSosMessage(
+      final location = shareLocation ? await _freshLocationFor(me: me) : null;
+      final res = await _runLive(() => api.sendSosMessage(
             alertId,
             text: text,
             quickReply: quickReply,
             shareLocation: shareLocation,
+            point: location?.point.toJson(),
+            label: location?.label,
+            accuracyM: location?.accuracyM,
           ));
+      if (res.ok && location != null) {
+        _lastPushedPoint = location.point;
+        _lastLocationPushAt = DateTime.now();
+        unawaited(syncMyLocation(force: true));
+      }
+      return res;
     }
     final ai = alerts.indexWhere((a) => a.id == alertId);
     if (ai < 0) return ActionResult.failure('SOS not found.');
@@ -1914,20 +2243,21 @@ class AppState extends ChangeNotifier {
     final preset = destinationPresetById(destinationPresetId);
     final dest = preset?.point ?? destinationPoint;
     final destName = preset != null ? '${preset.name} · ${preset.subtitle}' : destinationName;
-    final start = me.point;
-    final km = distanceKm(start, dest);
-    if (km < 0.2) {
-      return ActionResult.failure('Choose a destination farther from your current location.');
-    }
     final allowedIntervals = [1, 5, 10, 15, 30];
     final interval = allowedIntervals.contains(intervalMinutes) ? intervalMinutes : 10;
     final now = DateTime.now();
-    final route = preset != null
-        ? buildRouteForDestination(preset, start)
-        : buildCurvedRoute(start, dest, seed: destName.hashCode);
-    final minutes = walkingMinutes(km) + 2;
     if (_live) {
-      return _runLive(() => api.startJourney(
+      final location = await _freshLocationFor(me: me);
+      final start = location.point;
+      final km = distanceKm(start, dest);
+      if (km < 0.2) {
+        return ActionResult.failure('Choose a destination farther from your current location.');
+      }
+      final route = preset != null
+          ? buildCurvedRoute(start, dest, seed: preset.id.hashCode)
+          : buildCurvedRoute(start, dest, seed: destName.hashCode);
+      final minutes = walkingMinutes(km) + 2;
+      final res = await _runLive(() => api.startJourney(
             title: cleanTitle,
             destinationName: destName,
             destinationPresetId: destinationPresetId,
@@ -1938,8 +2268,26 @@ class AppState extends ChangeNotifier {
             shareRoute: shareRoute,
             estimatedMinutes: minutes,
             route: route.map((p) => p.toJson()).toList(),
+            point: start.toJson(),
+            label: location.label,
+            accuracyM: location.accuracyM,
           ));
+      if (res.ok) {
+        _lastPushedPoint = start;
+        _lastLocationPushAt = DateTime.now();
+        unawaited(syncMyLocation(force: true));
+      }
+      return res;
     }
+    final start = me.point;
+    final km = distanceKm(start, dest);
+    if (km < 0.2) {
+      return ActionResult.failure('Choose a destination farther from your current location.');
+    }
+    final route = preset != null
+        ? buildRouteForDestination(preset, start)
+        : buildCurvedRoute(start, dest, seed: destName.hashCode);
+    final minutes = walkingMinutes(km) + 2;
     final expected = now.add(Duration(minutes: minutes));
     final nextCheckIn = now.add(Duration(minutes: interval));
     final journey = Journey(
@@ -2036,7 +2384,21 @@ class AppState extends ChangeNotifier {
   Future<ActionResult> checkInJourney(String journeyId) async {
     final me = profile;
     if (me == null) return ActionResult.failure('No profile loaded.');
-    if (_live) return _runLive(() => api.checkInJourney(journeyId));
+    if (_live) {
+      final location = await _freshLocationFor(me: me);
+      final res = await _runLive(() => api.checkInJourney(
+            journeyId,
+            point: location.point.toJson(),
+            label: location.label,
+            accuracyM: location.accuracyM,
+          ));
+      if (res.ok) {
+        _lastPushedPoint = location.point;
+        _lastLocationPushAt = DateTime.now();
+        unawaited(syncMyLocation(force: true));
+      }
+      return res;
+    }
     final ji = journeys.indexWhere((j) => j.id == journeyId);
     if (ji < 0) return ActionResult.failure('Journey not found.');
     final journey = journeys[ji];

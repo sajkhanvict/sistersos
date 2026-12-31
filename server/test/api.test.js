@@ -648,6 +648,15 @@ describe('journeys', () => {
     assert.ok(mayaSync.journeys.some((j) => j.id === journeyId));
     assert.ok(mayaSync.notifications.some((n) => n.type === 'journey' && /started a journey/.test(n.title)));
 
+    // The phone sends a real GPS fix before the missed check-in.
+    res = await amara.post('/api/location', {
+      point: { lat: 51.5074, lng: -0.1278 },
+      label: 'Trafalgar Square, London',
+      accuracyM: 12,
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.sync.profile.accuracyM, 12);
+
     // Make the check-in overdue, then let the server safety loop notice it.
     await env.pool.query("UPDATE journeys SET next_check_in_at = now() - interval '1 second' WHERE id = $1", [journeyId]);
     const tick = await processDueJourneys(env.pool);
@@ -662,10 +671,19 @@ describe('journeys', () => {
     assert.equal(autoAlert.kind, 'journey');
     assert.equal(autoAlert.status, 'active');
     assert.equal(autoAlert.journeyId, journeyId);
+    assert.equal(autoAlert.label, 'Trafalgar Square, London');
+    assert.ok(Math.abs(autoAlert.point.lat - 51.5074) < 0.0001, 'auto-SOS uses the real position');
     assert.equal(journey.events.map((e) => e.kind).join(','), 'started,missed,sosTriggered');
+    assert.ok(Math.abs(journey.livePoint.lat - 51.5074) < 0.0001, 'active journey exposes the live position');
 
     const guardianSync = (await maya.get('/api/sync')).sync;
-    assert.ok(guardianSync.alerts.some((a) => a.id === autoAlert.id && a.status === 'active'));
+    const guardianAlert = guardianSync.alerts.find((a) => a.id === autoAlert.id);
+    assert.equal(guardianAlert.status, 'active');
+    assert.ok(Math.abs(guardianAlert.livePoint.lat - 51.5074) < 0.0001, 'active SOS exposes the live position');
+    assert.equal(guardianAlert.liveLabel, 'Trafalgar Square, London');
+    const guardianJourney = guardianSync.journeys.find((j) => j.id === journeyId);
+    assert.ok(Math.abs(guardianJourney.livePoint.lat - 51.5074) < 0.0001, 'route sharing shows the live position');
+    assert.equal(guardianJourney.liveLabel, 'Trafalgar Square, London');
     assert.ok(guardianSync.notifications.some((n) => n.type === 'sos' && n.severity === 'critical' && n.alertId === autoAlert.id));
     assert.ok(guardianSync.notifications.some((n) => /missed a check-in/.test(n.title)));
 
@@ -674,14 +692,20 @@ describe('journeys', () => {
     assert.equal(res.ok, true);
     assert.equal(res.sync.profile.id, maya.sync.profile.id);
 
-    // Checking in closes the auto-SOS and shares the new location.
-    res = await amara.post(`/api/journeys/${journeyId}/checkin`);
+    // Checking in closes the auto-SOS and saves the fresh check-in location.
+    res = await amara.post(`/api/journeys/${journeyId}/checkin`, {
+      point: { lat: 51.5033, lng: -0.1195 },
+      label: 'London Eye, London',
+      accuracyM: 9,
+    });
     assert.equal(res.ok, true, JSON.stringify(res));
     journey = res.sync.journeys.find((j) => j.id === journeyId);
     assert.equal(journey.status, 'active');
     assert.equal(journey.missedCount, 1);
     assert.equal(res.sync.alerts.find((a) => a.id === autoAlert.id).status, 'resolved');
-    assert.match(res.sync.profile.locationLabel, /^En route · Evening walk$/);
+    assert.equal(res.sync.profile.locationLabel, 'London Eye, London');
+    assert.ok(Math.abs(res.sync.profile.point.lat - 51.5033) < 0.0001);
+    assert.ok(Math.abs(journey.livePoint.lat - 51.5033) < 0.0001, 'check-in moves the live position');
     assert.equal(journey.events[journey.events.length - 1].kind, 'checkIn');
 
     // Arrive: closes the journey and moves the traveler to the destination.
@@ -732,5 +756,163 @@ describe('journeys', () => {
       res = await maya.post(`/api/journeys/${journeyId}/${suffix}`);
       assert.equal(res.status, 403, `${suffix} must be traveler-only`);
     }
+  });
+});
+
+describe('locations and favourites', () => {
+  test('real location updates appear for guardians and invalid points are rejected', async () => {
+    const { amara, maya, circle } = await pair();
+    const meId = amara.sync.profile.id;
+
+    let res = await amara.post('/api/location', { point: { lat: 0, lng: 0 } });
+    assert.equal(res.status, 400);
+    res = await amara.post('/api/location', { point: { lat: 120, lng: -0.1 } });
+    assert.equal(res.status, 400);
+
+    res = await amara.post('/api/location', {
+      point: { lat: 51.5246, lng: -0.134 },
+      label: 'UCL Main Building, Gower Street, London',
+      accuracyM: 14,
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.sync.profile.locationLabel, 'UCL Main Building, Gower Street, London');
+    assert.ok(Math.abs(res.sync.profile.point.lat - 51.5246) < 0.0001);
+    assert.equal(res.sync.profile.accuracyM, 14);
+
+    const mayaSync = (await maya.get('/api/sync')).sync;
+    const seen = mayaSync.circles.find((c) => c.id === circle.id).members.find((m) => m.id === meId);
+    assert.equal(seen.locationLabel, 'UCL Main Building, Gower Street, London');
+    assert.ok(Math.abs(seen.point.lat - 51.5246) < 0.0001);
+  });
+
+  test('SOS and journeys use fresh phone positions and stay visible while routine sharing is off', async () => {
+    const { amara, maya, circle } = await pair();
+    await amara.post('/api/settings', { shareLocationWithCircles: false });
+
+    let res = await amara.post('/api/sos', {
+      circleId: circle.id,
+      point: { lat: 51.5152, lng: -0.0722 },
+      label: 'Brick Lane, London',
+      accuracyM: 11,
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const alertId = res.id;
+    const alert = res.sync.alerts.find((a) => a.id === alertId);
+    assert.ok(Math.abs(alert.point.lat - 51.5152) < 0.0001, 'SOS uses the fresh GPS fix');
+    assert.equal(alert.label, 'Brick Lane, London');
+    assert.equal(res.sync.profile.locationLabel, 'Brick Lane, London');
+
+    const mayaSync = (await maya.get('/api/sync')).sync;
+    const seen = mayaSync.circles.find((c) => c.id === circle.id).members.find((m) => m.id === amara.sync.profile.id);
+    assert.equal(seen.isSharingLocation, false);
+    assert.equal(seen.point.lat, 0, 'the routine map stays private');
+    const guardianAlert = mayaSync.alerts.find((a) => a.id === alertId);
+    assert.ok(guardianAlert.livePoint, 'an active SOS exposes the real position to guardians');
+    assert.ok(Math.abs(guardianAlert.livePoint.lat - 51.5152) < 0.0001);
+    assert.equal(guardianAlert.liveLabel, 'Brick Lane, London');
+
+    await amara.post(`/api/alerts/${alertId}/resolve`);
+    const resolved = (await maya.get('/api/sync')).sync.alerts.find((a) => a.id === alertId);
+    assert.equal(resolved.livePoint, null, 'live position closes with the SOS');
+    assert.equal(resolved.liveLabel, null);
+
+    // A responder sends a fresh fix while coming to help.
+    const sos2 = await amara.post('/api/sos', { circleId: circle.id });
+    await maya.post('/api/watch', { onWatch: true });
+    res = await maya.post(`/api/alerts/${sos2.id}/respond`, {
+      status: 'onMyWay',
+      point: { lat: 51.516, lng: -0.074 },
+      label: 'Brick Lane, London',
+      accuracyM: 13,
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const updatedAlert = res.sync.alerts.find((a) => a.id === sos2.id);
+    const mayaResponder = updatedAlert.responders.find((r) => r.memberId === maya.sync.profile.id);
+    assert.ok((mayaResponder.etaMinutes ?? 0) >= 0, 'ETA comes from the fresh responder position');
+    assert.equal(res.sync.profile.locationLabel, 'Brick Lane, London');
+    await amara.post(`/api/alerts/${sos2.id}/resolve`);
+
+    // Active journey: start and check-in use fresh positions.
+    const home = { lat: 51.5045, lng: -0.0865 };
+    res = await amara.post('/api/journeys', {
+      title: 'Walk home',
+      destinationName: 'Home',
+      destinationPresetId: 'custom',
+      destination: home,
+      circleId: circle.id,
+      intervalMinutes: 5,
+      autoSosOnMiss: false,
+      shareRoute: true,
+      estimatedMinutes: 22,
+      route: [{ lat: 51.51, lng: -0.1 }, { lat: 51.506, lng: -0.092 }, home],
+      point: { lat: 51.51, lng: -0.1 },
+      label: 'Shoreditch High Street, London',
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const journeyId = res.id;
+    assert.equal(res.sync.profile.locationLabel, 'Shoreditch High Street, London');
+    const started = res.sync.journeys.find((j) => j.id === journeyId);
+    assert.ok(Math.abs(started.route[0].lat - 51.51) < 0.0001, 'route starts at the real position');
+    assert.ok(Math.abs(started.livePoint.lat - 51.51) < 0.0001);
+
+    res = await amara.post(`/api/journeys/${journeyId}/checkin`, {
+      point: { lat: 51.506, lng: -0.092 },
+      label: 'Tower Bridge, London',
+      accuracyM: 10,
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.sync.profile.locationLabel, 'Tower Bridge, London');
+    assert.ok(Math.abs(res.sync.profile.point.lat - 51.506) < 0.0001);
+    const checkedJourney = res.sync.journeys.find((j) => j.id === journeyId);
+    assert.ok(Math.abs(checkedJourney.livePoint.lat - 51.506) < 0.0001, 'check-in moves the live position');
+    const mayaAfter = (await maya.get('/api/sync')).sync.journeys.find((j) => j.id === journeyId);
+    assert.ok(mayaAfter.livePoint, 'guardian sees the traveler position while route sharing is on');
+    assert.equal(mayaAfter.liveLabel, 'Tower Bridge, London');
+
+    await amara.post(`/api/journeys/${journeyId}/arrive`);
+    const arrived = (await maya.get('/api/sync')).sync.journeys.find((j) => j.id === journeyId);
+    assert.equal(arrived.livePoint, null, 'live position closes when the journey arrives');
+  });
+
+  test('favourites can be saved, listed and removed only by their owner', async () => {
+    const { amara, maya } = await pair();
+    let res = await amara.post('/api/favourites', {
+      name: 'Home',
+      address: '1 Waterloo Road, London',
+      point: { lat: 51.5033, lng: -0.1147 },
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const favId = res.id;
+    assert.equal(res.sync.favourites.length, 1);
+    assert.equal(res.sync.favourites[0].name, 'Home');
+    assert.equal(res.sync.favourites[0].address, '1 Waterloo Road, London');
+
+    res = await amara.post('/api/favourites', { name: 'Home again', point: { lat: 51.5033, lng: -0.1147 } });
+    assert.equal(res.ok, true);
+    assert.match(res.message, /Already/);
+    assert.equal(res.sync.favourites.length, 1, 'nearby duplicates are not saved twice');
+
+    res = await amara.post('/api/favourites', { name: '', point: { lat: 51.5, lng: -0.1 } });
+    assert.equal(res.status, 400);
+    res = await amara.post('/api/favourites', { name: 'Nowhere', point: { lat: 0, lng: 0 } });
+    assert.equal(res.status, 400);
+
+    res = await maya.post('/api/favourites', {
+      name: 'Gym',
+      address: 'Gym, London',
+      point: { lat: 51.52, lng: -0.1 },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.sync.favourites.length, 1, 'favourites are private to each user');
+    assert.equal(res.sync.favourites[0].name, 'Gym');
+
+    res = await maya.del(`/api/favourites/${favId}`);
+    assert.equal(res.status, 404, 'another user cannot delete the favourite');
+
+    res = await amara.del(`/api/favourites/${favId}`);
+    assert.equal(res.ok, true);
+    assert.equal(res.sync.favourites.length, 0);
+    res = await amara.del(`/api/favourites/${favId}`);
+    assert.equal(res.status, 404);
   });
 });

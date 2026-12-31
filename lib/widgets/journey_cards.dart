@@ -32,7 +32,7 @@ class ActiveJourneyCard extends StatelessWidget {
         final own = journey.isOwn(state.profile?.id);
         final overdue = journey.status == JourneyStatus.overdue;
         final statusColor = journeyStatusColor(journey.status);
-        final progress = journey.progressAt(now);
+        final progress = state.journeyProgress(journey, now);
         final sosActive = journey.sosAlertId != null &&
             (state.alertById(journey.sosAlertId!)?.isActive ?? false);
 
