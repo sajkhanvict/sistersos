@@ -34,14 +34,16 @@ class ApiClient {
       : _http = httpClient ?? http.Client(),
         _realtime = realtime;
 
+  /// The live SisterSOS API. For local development only, override it at build
+  /// time with --dart-define=SISTERSOS_API_URL=http://10.0.2.2:8787.
   static const String defaultBaseUrl = String.fromEnvironment(
     'SISTERSOS_API_URL',
-    defaultValue: 'http://10.0.2.2:8787',
+    defaultValue: 'https://sistersos-api.onrender.com',
   );
 
   final http.Client _http;
   final bool _realtime;
-  String _baseUrl = defaultBaseUrl;
+  final String _baseUrl = defaultBaseUrl;
   String? _token;
   WebSocket? _socket;
   Timer? _reconnectTimer;
@@ -58,20 +60,6 @@ class ApiClient {
   String get baseUrl => _baseUrl;
   String? get token => _token;
   bool get realtimeConnected => _socket != null;
-
-  static String normalizeBaseUrl(String raw) {
-    var value = raw.trim();
-    if (value.isEmpty) return defaultBaseUrl;
-    if (!value.startsWith('http://') && !value.startsWith('https://')) value = 'http://$value';
-    while (value.endsWith('/')) {
-      value = value.substring(0, value.length - 1);
-    }
-    return value;
-  }
-
-  void setBaseUrl(String raw) {
-    _baseUrl = normalizeBaseUrl(raw);
-  }
 
   void setToken(String? value) {
     _token = value;

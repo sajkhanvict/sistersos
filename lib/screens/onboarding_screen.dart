@@ -571,55 +571,8 @@ class _SetupScreenState extends State<SetupScreen> {
     Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
-  Future<void> _openServerDialog() async {
-    final state = AppScope.of(context);
-    final controller = TextEditingController(text: state.serverUrl);
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: Text('Server address', style: appText(size: 17, weight: FontWeight.w800)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Use http://10.0.2.2:8787 in the Android emulator, your computer\'s LAN address on a real phone, or your HTTPS server in production.',
-              style: appText(size: 12, color: AppColors.muted, height: 1.4),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              keyboardType: TextInputType.url,
-              autocorrect: false,
-              decoration: const InputDecoration(
-                hintText: 'https://sistersos.example.com',
-                prefixIcon: Icon(Icons.dns_outlined, color: AppColors.muted),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-    if (saved == true) {
-      state.setServerUrl(controller.text);
-    }
-    controller.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     return Scaffold(
       body: AmbientBackground(
@@ -822,18 +775,6 @@ class _SetupScreenState extends State<SetupScreen> {
                         icon: _busy ? null : Icons.arrow_forward_rounded,
                         trailingIcon: _busy ? null : Icons.shield_rounded,
                         onPressed: _busy ? null : _submit,
-                      ),
-                      const SizedBox(height: 10),
-                      Center(
-                        child: TextButton.icon(
-                          onPressed: _busy ? null : _openServerDialog,
-                          icon: const Icon(Icons.dns_outlined, size: 15),
-                          label: Text(
-                            'Server: ${state.serverUrl} · Change',
-                            style: appText(size: 11.5, color: AppColors.muted),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
                       ),
                     ],
                   ),

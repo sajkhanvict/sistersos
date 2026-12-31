@@ -36,7 +36,6 @@ class AppState extends ChangeNotifier {
   static const String _storageKey = 'sistersos_snapshot_v1';
   static const String _liveCacheKey = 'sistersos_live_cache_v1';
   static const String _sessionKey = 'sistersos_live_session_v1';
-  static const String _baseUrlKey = 'sistersos_api_base_url';
 
   final NotificationService _notifications;
   final ApiClient api;
@@ -89,7 +88,6 @@ class AppState extends ChangeNotifier {
       .toList()
     ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-  String get serverUrl => api.baseUrl;
   String? get lastActionError => _lastActionError;
   String? get lastAuthError => _lastAuthError;
 
@@ -102,8 +100,6 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
     await _notifications.init();
-    final savedBaseUrl = _prefs?.getString(_baseUrlKey);
-    if (savedBaseUrl != null && savedBaseUrl.isNotEmpty) api.setBaseUrl(savedBaseUrl);
     api.onSyncSignal = _handleRealtimeSignal;
     api.onConnectionChanged = _handleConnectionChanged;
     final raw = _prefs?.getString(_storageKey);
@@ -666,17 +662,6 @@ class AppState extends ChangeNotifier {
     _applyLiveSnapshot(sync, realtime: false);
     _startLiveBackground();
     return ActionResult.success(res.message);
-  }
-
-  /// Changes the API server address (for example a LAN IP or HTTPS domain).
-  void setServerUrl(String raw) {
-    final normalized = ApiClient.normalizeBaseUrl(raw);
-    if (api.baseUrl == normalized) return;
-    api.setBaseUrl(normalized);
-    api.disconnectRealtime();
-    _prefs?.setString(_baseUrlKey, normalized);
-    if (_live && api.token != null) _startLiveBackground();
-    notifyListeners();
   }
 
   bool isKnownCircleCode(String raw) {

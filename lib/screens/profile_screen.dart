@@ -434,7 +434,7 @@ class ProfileTab extends StatelessWidget {
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(
-                          state.isLive ? 'SisterSOS · Live · ${state.serverUrl}' : 'SisterSOS · Local preview 1.0.0',
+                          state.isLive ? 'SisterSOS · Live' : 'SisterSOS · Local preview 1.0.0',
                           style: appText(size: 10.8, color: AppColors.mutedDark, weight: FontWeight.w600),
                           overflow: TextOverflow.ellipsis,
                         ),

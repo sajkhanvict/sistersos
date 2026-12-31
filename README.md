@@ -90,7 +90,8 @@ they re-fetch `/api/sync`. See `server/src/server.js` for the route list.
 5. Click **Apply**. Render runs `npm ci --omit=dev` in `server/` and starts the
    server with `NODE_ENV=production`, `HOST=0.0.0.0` and Node 24.
 6. When the deploy is live, open `https://sistersos-api.onrender.com/health`.
-   You should see `{"ok":true,...}`. That HTTPS address is your API URL.
+   You should see `{"ok":true,...}`. That HTTPS address is the API URL; it is
+   already set in the app code (`lib/services/api_client.dart`).
 
 Notes:
 
@@ -106,17 +107,21 @@ Notes:
   `render.yaml`, commit, and push again. Use the `onrender.com` address shown in
   the Render Dashboard.
 
-### 2. Point the app at the server
+### 2. Server address (set in the app code)
 
-- **Android emulator:** the default is `http://10.0.2.2:8787`, so it works with
-  `npm start` on the same computer without extra flags.
-- **Real phone on the same Wi-Fi:** run the server with `HOST=0.0.0.0` and use your
-  computer's LAN address, for example
+The app has no server field on screen. It talks to the live server in code:
+`ApiClient.defaultBaseUrl` in `lib/services/api_client.dart` is
+`https://sistersos-api.onrender.com`.
+
+- **Local development only:** override the address at build time. For the Android
+  emulator, run `npm start` in `server/` and
+  `flutter run --dart-define=SISTERSOS_API_URL=http://10.0.2.2:8787`.
+- **Real phone on the same Wi-Fi (local development):** run the server with
+  `HOST=0.0.0.0` and use your computer's LAN address, for example
   `flutter run --dart-define=SISTERSOS_API_URL=http://192.168.1.20:8787`.
-- **Production (Render):** deploy `server/` as shown above, then either build
-  with `--dart-define=SISTERSOS_API_URL=https://sistersos-api.onrender.com`
-  or paste the full HTTPS address (including `https://`) in the app via
-  **Create account → Server: … · Change**. The address is remembered on the device.
+- **Changed the Render service name?** Change `defaultBaseUrl` in
+  `lib/services/api_client.dart` to the new `https://…onrender.com` address, then
+  rebuild the app.
 
 Android cleartext HTTP is allowed in `android/app/src/main/res/xml/network_security_config.xml`
 so local development works. Use HTTPS for real devices outside your network.
